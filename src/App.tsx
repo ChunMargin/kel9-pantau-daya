@@ -1,21 +1,13 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Activity,
-  Bolt,
-  CalendarDays,
   ChartNoAxesCombined,
-  Clock3,
   Gauge,
   LayoutDashboard,
   Moon,
-  Radio,
-  RefreshCw,
   Sun,
   Zap,
 } from "lucide-react";
 import {
-  Area,
-  AreaChart,
   Bar,
   CartesianGrid,
   ComposedChart,
@@ -39,6 +31,7 @@ import type {
 
 type ConnectionState = "connecting" | "live" | "offline";
 type Theme = "light" | "dark";
+type NavSection = "overview" | "history" | "details";
 
 const DEVICE_STALE_AFTER_MS = 15_000;
 
@@ -48,12 +41,12 @@ const PERIODS: { value: HistoryPeriod; label: string }[] = [
   { value: "month", label: "30 hari" },
 ];
 
-const numberFormat = new Intl.NumberFormat("id-ID", {
+const voltageFormat = new Intl.NumberFormat("id-ID", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
 
-const compactNumberFormat = new Intl.NumberFormat("id-ID", {
+const decimalFormat = new Intl.NumberFormat("id-ID", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
@@ -86,54 +79,61 @@ function formatDate(timestamp: Date): string {
 }
 
 function periodDescription(period: HistoryPeriod): string {
-  if (period === "day") return "Konsumsi energi per jam · 24 jam terakhir";
-  if (period === "week") return "Rekap konsumsi energi · 7 hari terakhir";
-  return "Rekap konsumsi energi · 30 hari terakhir";
+  if (period === "day") return "Konsumsi per jam dan daya rata-rata · 24 jam terakhir";
+  if (period === "week") return "Rekap konsumsi harian dan daya rata-rata · 7 hari terakhir";
+  return "Rekap konsumsi harian dan daya rata-rata · 30 hari terakhir";
 }
 
-function ConnectionBadge({ state }: { state: ConnectionState }) {
-  const label =
-    state === "live"
-      ? "Terhubung realtime"
-      : state === "offline"
-        ? "Data belum tersedia"
-        : "Menghubungkan";
-
-  return (
-    <span className={`connection-badge connection-${state}`}>
-      <span className="connection-dot" />
-      {label}
-    </span>
-  );
+function connectionLabel(state: ConnectionState): string {
+  if (state === "live") return "Terhubung langsung";
+  if (state === "offline") return "Koneksi terputus";
+  return "Menghubungkan";
 }
 
-function MetricCard({
-  title,
-  value,
-  unit,
-  note,
-  icon,
-  tone,
+interface TooltipEntry {
+  dataKey?: string | number;
+  name?: string | number;
+  value?: number | string;
+}
+
+function ChartTooltip({
+  active,
+  label,
+  payload,
 }: {
-  title: string;
-  value: string;
-  unit: string;
-  note: string;
-  icon: ReactNode;
-  tone: "blue" | "amber" | "violet" | "green";
+  active?: boolean;
+  label?: string | number;
+  payload?: TooltipEntry[];
 }) {
+  if (!active || !payload || payload.length === 0) return null;
+
   return (
-    <article className="metric-card">
-      <div className="metric-card-top">
-        <span className={`metric-icon metric-icon-${tone}`}>{icon}</span>
+    <div className="chart-tooltip">
+      <div className="chart-tooltip-label">{label}</div>
+      <div className="chart-tooltip-rows">
+        {payload.map((entry) => {
+          const isEnergy = entry.dataKey === "consumption_kwh";
+          const numeric =
+            typeof entry.value === "number" ? entry.value : Number(entry.value);
+          const formatted = Number.isFinite(numeric)
+            ? `${decimalFormat.format(numeric)} ${isEnergy ? "kWh" : "kW"}`
+            : "—";
+          return (
+            <div className="chart-tooltip-row" key={String(entry.dataKey)}>
+              <span className="chart-tooltip-series">
+                <i
+                  className={
+                    isEnergy ? "series-swatch swatch-bar" : "series-swatch swatch-line"
+                  }
+                />
+                {entry.name}
+              </span>
+              <strong>{formatted}</strong>
+            </div>
+          );
+        })}
       </div>
-      <p className="metric-title">{title}</p>
-      <div className="metric-value-line">
-        <strong>{value}</strong>
-        <span>{unit}</span>
-      </div>
-      <p className="metric-note">{note}</p>
-    </article>
+    </div>
   );
 }
 
@@ -149,11 +149,17 @@ function App() {
   });
   const [period, setPeriod] = useState<HistoryPeriod>("day");
   const [history, setHistory] = useState<EnergyPoint[]>([]);
+  const [activeSection, setActiveSection] = useState<NavSection>("overview");
+  const [selectedTimestamp, setSelectedTimestamp] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem("pantau-daya-theme", theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#141415" : "#fafafa");
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -253,238 +259,259 @@ function App() {
   const energyToday = dashboard?.summary.today_kwh;
   const energyMonth = dashboard?.summary.month_kwh;
   const peakHour = dashboard?.summary.peak_hour;
-  const weeklySeries = dashboard?.series.week ?? [];
-  const weeklyMaximum = Math.max(
-    0.1,
-    ...weeklySeries.map((point) => point.consumption_kwh),
-  );
-  const weeklySparkline = (tone: "blue" | "violet") => (
-    <div className={`summary-sparkline sparkline-${tone}`} aria-hidden="true">
-      {weeklySeries.map((point) => (
-        <span
-          key={point.timestamp}
-          style={{
-            height: `${Math.max(14, (point.consumption_kwh / weeklyMaximum) * 100)}%`,
-          }}
-        />
-      ))}
-    </div>
+
+  const { reversedHistory, periodTotalKwh, peakTimestamp } = useMemo(() => {
+    if (history.length === 0) {
+      return {
+        reversedHistory: [] as EnergyPoint[],
+        periodTotalKwh: 0,
+        peakTimestamp: null as string | null,
+      };
+    }
+    let total = 0;
+    let maxPoint = history[0];
+    for (const point of history) {
+      total += point.consumption_kwh;
+      if (point.consumption_kwh > maxPoint.consumption_kwh) {
+        maxPoint = point;
+      }
+    }
+    return {
+      reversedHistory: [...history].reverse(),
+      periodTotalKwh: total,
+      peakTimestamp: maxPoint.timestamp,
+    };
+  }, [history]);
+
+  const chartColors = useMemo(
+    () =>
+      theme === "dark"
+        ? {
+            grid: "rgba(237, 237, 237, 0.08)",
+            tick: "#85858b",
+            bar: "#2c2c30",
+            line: "#60a5fa",
+            cursor: "rgba(237, 237, 237, 0.04)",
+          }
+        : {
+            grid: "rgba(23, 23, 23, 0.08)",
+            tick: "#6e6e73",
+            bar: "#dcdce0",
+            line: "#1d4ed8",
+            cursor: "rgba(23, 23, 23, 0.04)",
+          },
+    [theme],
   );
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#top" aria-label="Pantau Daya, beranda">
-          <span className="brand-mark">
-            <Zap size={21} fill="currentColor" />
+          <span className="brand-mark" aria-hidden="true">
+            <Zap size={16} strokeWidth={1.5} />
           </span>
-          <span className="brand-copy">
-            <strong>pantau<span>daya</span></strong>
-            <small>ENERGY MONITOR</small>
-          </span>
+          <span className="brand-name">Pantau Daya</span>
         </a>
 
-        <div className="sidebar-label">MENU UTAMA</div>
+        <div className="sidebar-section-label">Navigasi</div>
         <nav className="side-nav" aria-label="Navigasi utama">
-          <a className="side-nav-link active" href="#overview">
-            <LayoutDashboard size={18} />
-            Ringkasan
+          <a
+            className={`side-nav-link ${activeSection === "overview" ? "active" : ""}`}
+            href="#overview"
+            onClick={() => setActiveSection("overview")}
+          >
+            <span className="nav-icon" aria-hidden="true">
+              <LayoutDashboard size={16} strokeWidth={1.5} />
+            </span>
+            <span>Ringkasan</span>
           </a>
-          <a className="side-nav-link" href="#history">
-            <ChartNoAxesCombined size={18} />
-            Analitik historis
+          <a
+            className={`side-nav-link ${activeSection === "history" ? "active" : ""}`}
+            href="#history"
+            onClick={() => setActiveSection("history")}
+          >
+            <span className="nav-icon" aria-hidden="true">
+              <ChartNoAxesCombined size={16} strokeWidth={1.5} />
+            </span>
+            <span>Konsumsi historis</span>
+          </a>
+          <a
+            className={`side-nav-link ${activeSection === "details" ? "active" : ""}`}
+            href="#details"
+            onClick={() => setActiveSection("details")}
+          >
+            <span className="nav-icon" aria-hidden="true">
+              <Gauge size={16} strokeWidth={1.5} />
+            </span>
+            <span>Rincian dan meter</span>
           </a>
         </nav>
 
-        <div className="sidebar-device">
-          <div className="device-topline">
-            <span className="device-icon"><Bolt size={16} /></span>
-            <span className={`device-status ${connection}`}>
-              <i />
-              {connection === "live" ? "ONLINE" : connection === "offline" ? "OFFLINE" : "CONNECTING"}
+        <div className="sidebar-device" aria-label="Status perangkat">
+          <div className="sidebar-device-header">
+            <span className="sidebar-device-name">Panel utama</span>
+            <span className={`status-inline status-${deviceActive ? "live" : "offline"}`}>
+              <i className="status-dot" aria-hidden="true" />
+              {deviceActive ? "Aktif" : "Tidak aktif"}
             </span>
           </div>
-          <strong>Panel listrik utama</strong>
-          <span>Meter energi · 1 phase</span>
-          <div className="device-footer">
-            <span>Update terakhir</span>
-            <b>{formatTime(latest?.timestamp)}</b>
-          </div>
-        </div>
-
-        <div className="sidebar-bottom">
-          <div className="sidebar-help-icon"><Activity size={17} /></div>
-          <div>
-            <strong>Butuh bantuan?</strong>
-            <span>Dashboard monitoring v1</span>
+          <span className="sidebar-device-meta">Meter satu fasa · WIB</span>
+          <div className="sidebar-device-time">
+            <span>Pembaruan</span>
+            <span className="mono">{formatTime(latest?.timestamp)}</span>
           </div>
         </div>
       </aside>
 
       <main className="main-content" id="top">
         <header className="topbar">
-          <div className="mobile-brand">
-            <span className="brand-mark"><Zap size={18} fill="currentColor" /></span>
-            <strong>pantau<span>daya</span></strong>
+          <div className="topbar-left">
+            <a className="mobile-brand" href="#top">
+              <span className="brand-mark" aria-hidden="true">
+                <Zap size={16} strokeWidth={1.5} />
+              </span>
+              <span className="brand-name">Pantau Daya</span>
+            </a>
+            <span className="topbar-context">{formattedDate}</span>
           </div>
-          <div className="breadcrumb">
-            <span>Workspace</span>
-            <span className="breadcrumb-slash">/</span>
-            <strong>Monitoring energi</strong>
-          </div>
+
           <div className="topbar-right">
+            <span className={`status-inline status-${connection}`}>
+              <i className="status-dot" aria-hidden="true" />
+              <span>{connectionLabel(connection)}</span>
+              {latest?.timestamp ? (
+                <span className="topbar-timestamp mono">
+                  · {formatTime(latest.timestamp)} WIB
+                </span>
+              ) : null}
+            </span>
             <button
-              aria-label={theme === "dark" ? "Aktifkan mode terang" : "Aktifkan mode gelap"}
+              aria-label={
+                theme === "dark" ? "Gunakan tampilan terang" : "Gunakan tampilan gelap"
+              }
               className="theme-toggle"
-              onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
-              title={theme === "dark" ? "Aktifkan mode terang" : "Aktifkan mode gelap"}
+              onClick={() =>
+                setTheme((current) => (current === "dark" ? "light" : "dark"))
+              }
+              title={
+                theme === "dark" ? "Gunakan tampilan terang" : "Gunakan tampilan gelap"
+              }
               type="button"
             >
-              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              {theme === "dark" ? (
+                <Sun size={16} strokeWidth={1.5} />
+              ) : (
+                <Moon size={16} strokeWidth={1.5} />
+              )}
             </button>
-            <ConnectionBadge state={connection} />
-            <div className="avatar" aria-label="Pengguna">PD</div>
           </div>
         </header>
 
-        <div className="page-content" id="overview">
-          <section className="page-heading">
+        <div className="page-content">
+          <section className="page-heading" id="overview">
             <div>
-              <div className="eyebrow"><span /> SISTEM MONITORING LISTRIK</div>
-              <h1>Monitoring energi</h1>
-              <p>Pantau kondisi listrik dan konsumsi energi secara langsung.</p>
+              <h1>Panel listrik utama</h1>
+              <p>Pembacaan beban langsung dan rekap konsumsi energi satu fasa</p>
             </div>
-            <div className="date-chip">
-              <CalendarDays size={17} />
-              <span>{formattedDate}</span>
-            </div>
+            <span className="mobile-date">{formattedDate}</span>
           </section>
 
-          <section className="live-overview">
-            <div className="live-overview-copy">
-              <div className="live-title">
-                <span className="pulse-icon"><Radio size={17} /></span>
-                <span>PEMANTAUAN LANGSUNG</span>
-                <span className="live-tag">REALTIME</span>
+          <section className="telemetry-panel" aria-label="Pembacaan langsung panel">
+            <div className="telemetry-primary">
+              <span className="stat-label">Daya aktif saat ini</span>
+              <div className="primary-figure-row">
+                <strong className="primary-figure mono">
+                  {latest ? decimalFormat.format(latest.power_kw) : "—"}
+                </strong>
+                <span className="figure-unit mono">kW</span>
               </div>
-              <h2>
-                {latest ? `${numberFormat.format(latest.power_kw)} kW` : "— kW"}
-              </h2>
-              <p>Daya aktif saat ini</p>
-              <div className="live-updated">
-                <Clock3 size={14} />
-                Diperbarui pukul {formatTime(latest?.timestamp)} WIB
-              </div>
-            </div>
-            <div className="live-overview-graphic" aria-hidden="true">
-              <div className="orbit orbit-outer" />
-              <div className="orbit orbit-inner" />
-              <div className="live-bolt"><Zap size={32} fill="currentColor" /></div>
-              <span className="orbit-dot orbit-dot-one" />
-              <span className="orbit-dot orbit-dot-two" />
-              <span className="orbit-dot orbit-dot-three" />
-            </div>
-            <div className="live-side-stats">
-              <div>
-                <span>Energi hari ini</span>
-                <strong>{energyToday === undefined ? "—" : compactNumberFormat.format(energyToday)} <small>kWh</small></strong>
-              </div>
-              <div>
-                <span>Faktor daya</span>
-                <strong>{latest ? numberFormat.format(latest.power_factor) : "—"}</strong>
-              </div>
-            </div>
-          </section>
-
-          <section className="section-block" aria-labelledby="electrical-heading">
-            <div className="section-heading">
-              <div>
-                <h2 id="electrical-heading">Parameter listrik</h2>
-                <p>Nilai pengukuran terkini dari panel utama</p>
-              </div>
-              <span className="updated-label">
-                <span />
-                {connection === "live" ? "Live data" : connection === "offline" ? "API offline" : "Menghubungkan"}
+              <span className="stat-meta mono">
+                {latest
+                  ? `Diperbarui pukul ${formatTime(latest.timestamp)} WIB`
+                  : "Menunggu pembacaan dari API"}
               </span>
             </div>
-            <div className="metric-grid">
-              <MetricCard
-                title="Tegangan"
-                value={latest ? numberFormat.format(latest.voltage_v) : "—"}
-                unit="V"
-                note="Tegangan RMS"
-                icon={<Bolt size={18} />}
-                tone="blue"
-              />
-              <MetricCard
-                title="Arus"
-                value={latest ? numberFormat.format(latest.current_a) : "—"}
-                unit="A"
-                note="Arus beban"
-                icon={<Activity size={18} />}
-                tone="violet"
-              />
-              <MetricCard
-                title="Daya aktif"
-                value={latest ? numberFormat.format(latest.power_kw) : "—"}
-                unit="kW"
-                note="Konsumsi saat ini"
-                icon={<Zap size={18} />}
-                tone="amber"
-              />
-              <MetricCard
-                title="Faktor daya"
-                value={latest ? numberFormat.format(latest.power_factor) : "—"}
-                unit="PF"
-                note="Power factor"
-                icon={<Gauge size={18} />}
-                tone="green"
-              />
+
+            <div className="telemetry-secondary-grid">
+              <div className="telemetry-cell">
+                <span className="stat-label">Tegangan</span>
+                <div className="cell-figure-row">
+                  <strong className="cell-figure mono">
+                    {latest ? voltageFormat.format(latest.voltage_v) : "—"}
+                  </strong>
+                  <span className="figure-unit mono">V</span>
+                </div>
+                <span className="stat-meta">Tegangan RMS</span>
+              </div>
+
+              <div className="telemetry-cell">
+                <span className="stat-label">Arus beban</span>
+                <div className="cell-figure-row">
+                  <strong className="cell-figure mono">
+                    {latest ? decimalFormat.format(latest.current_a) : "—"}
+                  </strong>
+                  <span className="figure-unit mono">A</span>
+                </div>
+                <span className="stat-meta">Arus saluran utama</span>
+              </div>
+
+              <div className="telemetry-cell">
+                <span className="stat-label">Faktor daya</span>
+                <div className="cell-figure-row">
+                  <strong className="cell-figure mono">
+                    {latest ? decimalFormat.format(latest.power_factor) : "—"}
+                  </strong>
+                  <span className="figure-unit mono">PF</span>
+                </div>
+                <span className="stat-meta">Rasio daya efektif</span>
+              </div>
             </div>
           </section>
 
-          <section className="summary-grid" aria-label="Ringkasan konsumsi">
-            <article className="summary-card">
-              <div className="summary-icon summary-icon-blue"><Zap size={18} /></div>
-              <div className="summary-copy">
-                <span>Konsumsi hari ini</span>
-                <strong>{energyToday === undefined ? "—" : compactNumberFormat.format(energyToday)} <small>kWh</small></strong>
-                <em>Dihitung dari data historis hari ini</em>
+          <section className="summary-grid" aria-label="Ringkasan akumulasi energi">
+            <article className="stat-card">
+              <span className="stat-label">Konsumsi hari ini</span>
+              <div className="cell-figure-row">
+                <strong className="cell-figure mono">
+                  {energyToday === undefined ? "—" : decimalFormat.format(energyToday)}
+                </strong>
+                <span className="figure-unit mono">kWh</span>
               </div>
-              {weeklySparkline("blue")}
+              <span className="stat-meta">Akumulasi sejak 00:00 WIB</span>
             </article>
-            <article className="summary-card">
-              <div className="summary-icon summary-icon-violet"><CalendarDays size={18} /></div>
-              <div className="summary-copy">
-                <span>Konsumsi bulan ini</span>
-                <strong>{energyMonth === undefined ? "—" : compactNumberFormat.format(energyMonth)} <small>kWh</small></strong>
-                <em>Akumulasi bulan berjalan</em>
+
+            <article className="stat-card">
+              <span className="stat-label">Konsumsi bulan ini</span>
+              <div className="cell-figure-row">
+                <strong className="cell-figure mono">
+                  {energyMonth === undefined ? "—" : decimalFormat.format(energyMonth)}
+                </strong>
+                <span className="figure-unit mono">kWh</span>
               </div>
-              {weeklySparkline("violet")}
+              <span className="stat-meta">Akumulasi bulan berjalan</span>
             </article>
-            <article className="summary-card peak-card">
-              <div className="summary-icon summary-icon-amber"><ChartNoAxesCombined size={18} /></div>
-              <div className="summary-copy">
-                <span>Jam konsumsi tertinggi</span>
-                <strong>{peakHour?.label ?? "—"}</strong>
-                <em>
-                  {peakHour
-                    ? `${compactNumberFormat.format(peakHour.consumption_kwh)} kWh pada jam tersebut`
-                    : "Belum ada data historis"}
-                </em>
+
+            <article className="stat-card">
+              <span className="stat-label">Jam konsumsi tertinggi</span>
+              <div className="cell-figure-row">
+                <strong className="cell-figure mono">{peakHour?.label ?? "—"}</strong>
+                {peakHour ? <span className="figure-unit mono">WIB</span> : null}
               </div>
+              <span className="stat-meta">
+                {peakHour
+                  ? `${decimalFormat.format(peakHour.consumption_kwh)} kWh pada jam tersebut`
+                  : "Menunggu data historis hari ini"}
+              </span>
             </article>
           </section>
 
-          <section className="section-block chart-section" id="history">
-            <div className="section-heading chart-heading">
+          <section className="card-panel chart-section" id="history">
+            <div className="panel-header">
               <div>
-                <div className="heading-with-icon">
-                  <span className="heading-icon"><ChartNoAxesCombined size={18} /></span>
-                  <h2>Historis konsumsi energi</h2>
-                </div>
+                <h2>Konsumsi historis</h2>
                 <p>{periodDescription(period)}</p>
               </div>
+
               <div className="period-switch" role="group" aria-label="Periode historis">
                 {PERIODS.map((option) => (
                   <button
@@ -498,184 +525,234 @@ function App() {
                 ))}
               </div>
             </div>
-            <div className="chart-legend">
-              <span><i className="legend-energy" /> Konsumsi energi (kWh)</span>
-              <span><i className="legend-power" /> Daya rata-rata (kW)</span>
+
+            <div className="chart-meta-bar">
+              <div className="chart-legend">
+                <span>
+                  <i className="series-swatch swatch-bar" aria-hidden="true" />
+                  Konsumsi energi (kWh)
+                </span>
+                <span>
+                  <i className="series-swatch swatch-line" aria-hidden="true" />
+                  Daya rata-rata (kW)
+                </span>
+              </div>
+              <span className="chart-total mono">
+                Total periode: {decimalFormat.format(periodTotalKwh)} kWh
+              </span>
             </div>
+
             <div className="main-chart">
               {history.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={history} margin={{ top: 12, right: 4, left: -18, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="energyBar" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#36a2ff" stopOpacity={0.95} />
-                        <stop offset="100%" stopColor="#36a2ff" stopOpacity={0.62} />
-                      </linearGradient>
-                    </defs>
+                  <ComposedChart
+                    data={history}
+                    margin={{ top: 8, right: 4, left: -12, bottom: 0 }}
+                  >
                     <CartesianGrid
-                      stroke={theme === "dark" ? "#29384b" : "#edf1f6"}
-                      strokeDasharray="4 5"
+                      stroke={chartColors.grid}
                       vertical={false}
                     />
                     <XAxis
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fill: theme === "dark" ? "#9aa9bd" : "#8b96a8", fontSize: 11 }}
+                      tick={{
+                        fill: chartColors.tick,
+                        fontSize: 12,
+                        fontFamily: "IBM Plex Mono, monospace",
+                      }}
                       dataKey="label"
-                      minTickGap={18}
+                      minTickGap={24}
+                      dy={4}
                     />
                     <YAxis
                       yAxisId="energy"
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fill: theme === "dark" ? "#9aa9bd" : "#8b96a8", fontSize: 11 }}
-                      width={48}
+                      tick={{
+                        fill: chartColors.tick,
+                        fontSize: 12,
+                        fontFamily: "IBM Plex Mono, monospace",
+                      }}
+                      tickFormatter={(val: number) => decimalFormat.format(val)}
+                      width={56}
                     />
                     <YAxis
                       yAxisId="power"
                       orientation="right"
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fill: theme === "dark" ? "#9aa9bd" : "#8b96a8", fontSize: 11 }}
-                      width={40}
+                      tick={{
+                        fill: chartColors.tick,
+                        fontSize: 12,
+                        fontFamily: "IBM Plex Mono, monospace",
+                      }}
+                      tickFormatter={(val: number) => decimalFormat.format(val)}
+                      width={48}
                     />
                     <Tooltip
-                      contentStyle={{
-                        color: theme === "dark" ? "#e5edf7" : undefined,
-                        background: theme === "dark" ? "#182536" : undefined,
-                        border: `1px solid ${theme === "dark" ? "#34465d" : "#e9eef5"}`,
-                        borderRadius: 12,
-                        boxShadow: "0 10px 28px rgba(24, 44, 76, 0.12)",
-                        fontSize: 12,
-                      }}
+                      content={<ChartTooltip />}
+                      cursor={{ fill: chartColors.cursor }}
                     />
                     <Bar
                       yAxisId="energy"
                       dataKey="consumption_kwh"
-                      name="Energi"
-                      fill="url(#energyBar)"
-                      radius={[5, 5, 0, 0]}
-                      maxBarSize={30}
+                      name="Konsumsi energi"
+                      fill={chartColors.bar}
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={28}
                     />
                     <Line
                       yAxisId="power"
                       dataKey="power_kw"
                       name="Daya rata-rata"
                       type="monotone"
-                      stroke="#f2a93b"
-                      strokeWidth={2.5}
+                      stroke={chartColors.line}
+                      strokeWidth={2}
                       dot={false}
-                      activeDot={{ r: 5, strokeWidth: 0 }}
+                      activeDot={{ r: 4, strokeWidth: 0, fill: chartColors.line }}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
               ) : (
-                <div className="empty-chart">
-                  <ChartNoAxesCombined size={28} />
-                  <strong>Menunggu data historis</strong>
-                  <span>Pastikan API tersedia untuk memuat data historis.</span>
+                <div className="empty-state">
+                  <strong>Data historis belum tersedia</strong>
+                  <span>Pastikan layanan API aktif untuk memuat grafik konsumsi</span>
                 </div>
               )}
             </div>
-            <div className="chart-footer">
-              <span><RefreshCw size={13} /> Data diperbarui berkala</span>
-              <span>{history.length} titik data</span>
-            </div>
           </section>
 
-          <section className="bottom-grid">
-            <article className="panel-card usage-panel">
-              <div className="panel-heading">
+          <section className="bottom-grid" id="details">
+            <article className="card-panel table-panel">
+              <div className="panel-header compact-header">
                 <div>
-                  <h2>Profil beban</h2>
-                  <p>Perubahan daya rata-rata pada periode terpilih</p>
+                  <h2>Rincian pembacaan periode</h2>
+                  <p>Urutan terbaru ke terlama untuk rentang waktu terpilih</p>
                 </div>
-                <span className="panel-heading-icon"><Activity size={17} /></span>
+                <span className="panel-count mono">{history.length} titik data</span>
               </div>
-              <div className="usage-chart">
-                {history.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={history} margin={{ top: 8, right: 4, left: -20, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="powerArea" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#78bdff" stopOpacity={0.32} />
-                          <stop offset="100%" stopColor="#78bdff" stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid
-                        stroke={theme === "dark" ? "#29384b" : "#edf1f6"}
-                        strokeDasharray="4 5"
-                        vertical={false}
-                      />
-                      <XAxis
-                        axisLine={false}
-                        tickLine={false}
-                        tick={{ fill: theme === "dark" ? "#9aa9bd" : "#8b96a8", fontSize: 10 }}
-                        dataKey="label"
-                        minTickGap={24}
-                      />
-                      <YAxis
-                        axisLine={false}
-                        tickLine={false}
-                        tick={{ fill: theme === "dark" ? "#9aa9bd" : "#8b96a8", fontSize: 10 }}
-                        width={48}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          color: theme === "dark" ? "#e5edf7" : undefined,
-                          background: theme === "dark" ? "#182536" : undefined,
-                          border: `1px solid ${theme === "dark" ? "#34465d" : "#e9eef5"}`,
-                          borderRadius: 12,
-                          fontSize: 12,
-                        }}
-                      />
-                      <Area
-                        dataKey="power_kw"
-                        name="Daya rata-rata (kW)"
-                        type="monotone"
-                        stroke="#4499ed"
-                        strokeWidth={2.5}
-                        fill="url(#powerArea)"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="empty-chart compact-empty">Belum ada data untuk ditampilkan.</div>
-                )}
-              </div>
+
+              {reversedHistory.length > 0 ? (
+                <div className="table-scroll" role="region" aria-label="Tabel rincian konsumsi">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Waktu</th>
+                        <th scope="col" className="num-col">Daya rata-rata</th>
+                        <th scope="col" className="num-col">Konsumsi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reversedHistory.map((point) => {
+                        const isPeak = point.timestamp === peakTimestamp;
+                        const isSelected = point.timestamp === selectedTimestamp;
+                        return (
+                          <tr
+                            key={point.timestamp}
+                            aria-selected={isSelected}
+                            className={`${isPeak ? "is-peak" : ""} ${isSelected ? "is-selected" : ""}`.trim()}
+                            onClick={() =>
+                              setSelectedTimestamp((prev) =>
+                                prev === point.timestamp ? null : point.timestamp,
+                              )
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                setSelectedTimestamp((prev) =>
+                                  prev === point.timestamp ? null : point.timestamp,
+                                );
+                              }
+                            }}
+                            tabIndex={0}
+                          >
+                            <td className="mono">
+                              <span className="row-time-cell">
+                                <span>{point.label}</span>
+                                {isPeak ? (
+                                  <span className="peak-indicator">Tertinggi</span>
+                                ) : null}
+                              </span>
+                            </td>
+                            <td className="num-col mono">
+                              {decimalFormat.format(point.power_kw)} kW
+                            </td>
+                            <td className="num-col mono">
+                              {decimalFormat.format(point.consumption_kwh)} kWh
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="empty-state compact-empty">
+                  <span>Belum ada titik data pada periode ini</span>
+                </div>
+              )}
             </article>
 
-            <article className="panel-card meter-panel">
-              <div className="panel-heading">
+            <article className="card-panel meter-panel">
+              <div className="panel-header compact-header">
                 <div>
                   <h2>Meter energi</h2>
-                  <p>Akumulasi energi pada meter</p>
-                </div>
-                <span className="panel-heading-icon meter-heading-icon"><Gauge size={17} /></span>
-              </div>
-              <div className="meter-reading">
-                <span className="meter-reading-icon"><Zap size={18} /></span>
-                <div>
-                  <strong>{latest ? numberFormat.format(latest.energy_kwh) : "—"}</strong>
-                  <span>kWh tercatat</span>
+                  <p>Akumulasi pembacaan kWh dan status telemetri</p>
                 </div>
               </div>
-              <div className="meter-details">
-                <div>
-                  <span>Status perangkat</span>
-                  <strong className={deviceActive ? "active" : "inactive"}>
-                    <i /> {deviceActive ? "Aktif" : "Tidak aktif"}
+
+              <div className="meter-total-box">
+                <span className="stat-label">Total meter tercatat</span>
+                <div className="cell-figure-row">
+                  <strong className="cell-figure mono">
+                    {latest ? decimalFormat.format(latest.energy_kwh) : "—"}
                   </strong>
+                  <span className="figure-unit mono">kWh</span>
                 </div>
-                <div><span>Waktu pembaruan</span><strong>{formatTime(latest?.timestamp)} WIB</strong></div>
-                <div><span>Sumber data</span><strong>{dashboard ? "API" : "—"}</strong></div>
               </div>
+
+              <dl className="spec-list">
+                <div className="spec-row">
+                  <dt>Status perangkat</dt>
+                  <dd>
+                    <span
+                      className={`status-inline status-${deviceActive ? "live" : "offline"}`}
+                    >
+                      <i className="status-dot" aria-hidden="true" />
+                      {deviceActive ? "Aktif" : "Tidak aktif"}
+                    </span>
+                  </dd>
+                </div>
+                <div className="spec-row">
+                  <dt>Kanal pembaruan</dt>
+                  <dd className="mono">
+                    {connection === "live"
+                      ? "WebSocket + REST"
+                      : connection === "connecting"
+                        ? "Menghubungkan"
+                        : "Terputus"}
+                  </dd>
+                </div>
+                <div className="spec-row">
+                  <dt>Waktu pembacaan</dt>
+                  <dd className="mono">{formatTime(latest?.timestamp)} WIB</dd>
+                </div>
+                <div className="spec-row">
+                  <dt>Batas waktu aktif</dt>
+                  <dd className="mono">15 detik</dd>
+                </div>
+                <div className="spec-row">
+                  <dt>Zona waktu</dt>
+                  <dd className="mono">WIB (UTC+7)</dd>
+                </div>
+              </dl>
             </article>
           </section>
 
           <footer className="page-footer">
-            <span>© {now.getFullYear()} Pantau Daya · Dashboard monitoring energi</span>
-            <span>Zona waktu: WIB (UTC+7)</span>
+            <span>Pantau Daya · Pemantauan konsumsi listrik satu fasa</span>
+            <span className="mono">WIB (UTC+7)</span>
           </footer>
         </div>
       </main>
