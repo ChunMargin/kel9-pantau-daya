@@ -87,6 +87,10 @@ Folder `.venv` sengaja di-ignore oleh Git (lihat `.gitignore`) karena berisi *bi
 
 Buka **2 jendela PowerShell** terpisah di laptop server.
 
+### Cara Cepat — Jalankan dengan `run-all.bat` (Windows)
+
+Klik dua kali `web-backend\run-all.bat`. Skrip ini akan membuka dua jendela PowerShell terpisah untuk menjalankan `rest-api-server` dan `websocket-server`. Jendela tetap terbuka agar log server dapat dilihat.
+
 ### Cara 1 — Otomatis dengan `run.ps1` (Windows PowerShell)
 
 > **Penting:** Jangan men-*double-click* file `.ps1` langsung di File Explorer karena Windows akan membukanya di Notepad. Gunakan **Klik kanan ➔ Run with PowerShell**, atau jalankan perintah di bawah melalui PowerShell.
