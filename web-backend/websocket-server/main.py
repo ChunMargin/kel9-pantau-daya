@@ -93,25 +93,43 @@ def _urllib_get_json(url: str, timeout: float = 4.0) -> dict[str, Any]:
         return json.loads(response.read().decode("utf-8"))
 
 
+async def _http_get_json(url: str, client: Any | None = None) -> dict[str, Any]:
+    if httpx is not None:
+        if client is not None:
+            response = await client.get(url, timeout=4.0)
+        else:
+            async with httpx.AsyncClient(trust_env=not _is_local_url(url)) as temp_client:
+                response = await temp_client.get(url, timeout=4.0)
+        response.raise_for_status()
+        data = response.json()
+    else:
+        data = await asyncio.to_thread(_urllib_get_json, url, 4.0)
+    return data if isinstance(data, dict) else {}
+
+
+async def check_rest_api_health(client: Any | None = None) -> bool:
+    """Check GET {REST_API_BASE_URL}/api/health without triggering Firestore reads."""
+    url = f"{REST_API_BASE_URL}/api/health"
+    try:
+        data = await _http_get_json(url, client)
+        manager.rest_api_reachable = data.get("status") == "ok"
+        return manager.rest_api_reachable
+    except Exception as exc:
+        if manager.rest_api_reachable:
+            logger.warning("REST API %s tidak dapat dijangkau: %s", url, exc)
+        manager.rest_api_reachable = False
+        return False
+
+
 async def fetch_latest_from_rest_api(
     client: Any | None = None,
 ) -> dict[str, Any] | None:
     """Call GET {REST_API_BASE_URL}/api/latest and return the Measurement dict if ready."""
     url = f"{REST_API_BASE_URL}/api/latest"
     try:
-        if httpx is not None:
-            if client is not None:
-                response = await client.get(url, timeout=4.0)
-            else:
-                async with httpx.AsyncClient(trust_env=not _is_local_url(url)) as temp_client:
-                    response = await temp_client.get(url, timeout=4.0)
-            response.raise_for_status()
-            data = response.json()
-        else:
-            data = await asyncio.to_thread(_urllib_get_json, url, 4.0)
-
+        data = await _http_get_json(url, client)
         manager.rest_api_reachable = True
-        latest = data.get("latest") if isinstance(data, dict) else None
+        latest = data.get("latest")
         if isinstance(latest, dict):
             manager.last_latest = latest
             return latest
@@ -142,7 +160,7 @@ async def _run_poll_iterations(client: Any | None) -> None:
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
         else:
             if not manager.rest_api_reachable or idle_elapsed >= IDLE_HEALTH_INTERVAL_SECONDS:
-                await fetch_latest_from_rest_api(client)
+                await check_rest_api_health(client)
                 idle_elapsed = 0.0
             step = min(POLL_INTERVAL_SECONDS, 1.0)
             await asyncio.sleep(step)
@@ -151,7 +169,7 @@ async def _run_poll_iterations(client: Any | None) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    await fetch_latest_from_rest_api()
+    await check_rest_api_health()
     poll_task = asyncio.create_task(_poll_loop())
     try:
         yield
@@ -195,7 +213,7 @@ def health() -> dict[str, object]:
 async def live_feed(websocket: WebSocket) -> None:
     await manager.connect(websocket)
     try:
-        initial = manager.last_latest or await fetch_latest_from_rest_api()
+        initial = await fetch_latest_from_rest_api() or manager.last_latest
         if initial is not None:
             await websocket.send_json(initial)
         while True:

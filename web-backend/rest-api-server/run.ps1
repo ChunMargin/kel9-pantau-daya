@@ -17,5 +17,5 @@ if (-not (Test-Path (Join-Path $PSScriptRoot ".env"))) {
     Write-Host "Pastikan serviceAccountKey.json sudah ada (atau set STORAGE_BACKEND=memory di .env untuk testing)." -ForegroundColor Yellow
 }
 
-Write-Host "[rest-api-server] Menjalankan REST API Server..." -ForegroundColor Green
+Write-Host "[rest-api-server] Menjalankan REST API Server (Bagian B - Read-Only Firestore)..." -ForegroundColor Green
 & $VenvPython main.py

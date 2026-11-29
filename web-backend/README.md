@@ -1,31 +1,23 @@
-# Web Backend — Pantau Daya (REST API + WebSocket Terpisah)
+# Web Backend — Pantau Daya (Bagian B: Pengambilan Data Database sampai Web Dashboard)
 
-Folder ini berisi implementasi backend produksi yang dipisah menjadi **dua service Python terpisah** sesuai diagram blok sistem:
+Folder ini berisi implementasi backend **khusus Bagian B** (*Pengambilan Data – Database sampai Web Dashboard*) yang dipisah menjadi **dua service Python terpisah** sesuai diagram blok sistem:
 
 ```text
-[PLC S7-1500] ──(Modbus TCP)──▶ [Python Modbus Bridge]
-                                        │
-                                  HTTP POST (/api/readings)
-                                        ▼
-                      ┌───────────────────────────────────┐
-                      │ 1. rest-api-server (Port 8000)    │◄──► [Cloud Firestore]
-                      │    FastAPI + Uvicorn (HTTP Only)  │
-                      └─────────────────┬─────────────────┘
-                                        │
-                            HTTP GET (/api/latest)
-                                        ▼
-                      ┌───────────────────────────────────┐
-                      │ 2. websocket-server (Port 8001)   │
-                      │    Python Web Bridge (WS /ws/live)│
-                      └─────────────────┬─────────────────┘
-                                        │
-                                  WebSocket (WSS)
-                                        ▼
-                             [Web Dashboard (React)]
+[Cloud Firestore] ──(Query Read-Only)──▶ [1. rest-api-server (Port 8000, HTTP GET Only)]
+                                                       │
+                                             HTTP GET (/api/latest)
+                                                       ▼
+                                           [2. websocket-server (Port 8001, WS /ws/live)]
+                                                       │
+                                                 WebSocket (WSS)
+                                                       ▼
+                                             [Web Dashboard (React)]
 ```
 
-1. **`rest-api-server/`** — API Gateway murni HTTP REST (`POST /api/readings`, `GET /api/latest`, `GET /api/dashboard`, `GET /api/history`, `GET /api/health`). Tidak memiliki endpoint WebSocket.
-2. **`websocket-server/`** — Python Web Bridge yang mengambil data terbaru dari `rest-api-server` melalui `HTTP GET /api/latest` lalu mendorongnya secara *real-time* ke Web Dashboard melalui `WS /ws/live`.
+1. **`rest-api-server/`** — API Gateway murni **`HTTP GET` (Read-Only)**: membaca data dari Cloud Firestore (`GET /api/latest`, `GET /api/dashboard`, `GET /api/history`, `GET /api/health`). Tidak memiliki endpoint `POST`/tulis ke database dan tidak memiliki endpoint WebSocket.
+2. **`websocket-server/`** — Python Web Bridge (`API Client -> WebSocket`) yang mengambil data terbaru dari `rest-api-server` melalui `HTTP GET /api/latest` lalu mendorongnya secara *real-time* ke Web Dashboard melalui `WS /ws/live`.
+
+> **Pemisahan dengan Bagian A:** Proses akuisisi data PLC dan penulisan data ke Cloud Firestore berada di sistem/program **Bagian A** yang terpisah dari folder `web-backend/` ini.
 
 ---
 
@@ -42,23 +34,65 @@ Folder `.venv` sengaja di-ignore oleh Git (lihat `.gitignore`) karena berisi fil
 
 ## 1. Menyiapkan Cloud Firestore
 
-1. Buka **Firebase Console** ➔ pilih project kalian ➔ **Project Settings** (ikon gerigi) ➔ tab **Service Accounts**.
+1. Buka **Firebase Console** ➔ pilih project kalian (`iot-matkul-telemetri`) ➔ **Project Settings** (ikon gerigi) ➔ tab **Service Accounts**.
 2. Klik **Generate new private key**, lalu unduh file JSON-nya.
 3. Simpan file tersebut di `web-backend/rest-api-server/serviceAccountKey.json`.
-4. Di Firebase Console, pastikan **Firestore Database** sudah diaktifkan (Create database).
+4. Di tab **Firestore Database ➔ Rules**, pastikan aturan publik disetel ke Production Mode (`allow read, write: if false;`) agar browser tidak bisa mengakses database secara langsung dan wajib melewati REST API Server.
 
-### Mengapa Penulisan ke Firestore Dibuat Berkala (Batch Flush)?
-Firestore paket gratis (Spark Plan) membatasi **20.000 writes/hari**. Jika data PLC masuk tiap 2 detik dan langsung ditulis ke Firestore setiap 2 detik, akan terjadi **43.200 writes/hari** sehingga kuota habis dalam setengah hari.
-
-Pada `rest-api-server`:
-- Setiap `POST /api/readings` langsung memperbarui data terbaru di memori RAM (sehingga `websocket-server` dan `GET /api/dashboard` langsung mendapat data 2 detik sekali tanpa delay).
-- Penulisan ke Firestore (`pantau_daya_meta`, `pantau_daya_hourly`, `pantau_daya_daily`) dilakukan dalam **1 batch setiap 60 detik** (dapat diatur lewat `FIRESTORE_FLUSH_INTERVAL_SECONDS`), sehingga hanya memakai sekitar **~1.440–4.320 writes/hari** dan aman untuk pemakaian 24 jam.
-
-> **Mode Uji Coba Tanpa Firestore:** Jika ingin mengetes alur tanpa `serviceAccountKey.json`, ubah `STORAGE_BACKEND=memory` di `web-backend/rest-api-server/.env`.
+### Penghematan Kuota Baca Firestore (TTL Cache & Idle Health Check)
+- `rest-api-server` menyimpan cache singkat di memori RAM (`LATEST_CACHE_TTL_SECONDS=2` untuk `/api/latest` dan `HISTORY_CACHE_TTL_SECONDS=15` untuk `/api/history` & `/api/dashboard`) agar data baru dari Bagian A tetap cepat muncul tanpa membombardir Firestore.
+- `websocket-server` hanya memanggil `GET /api/latest` saat ada klien Web Dashboard yang sedang terhubung. Ketika tidak ada dashboard yang dibuka, `websocket-server` hanya mengecek `GET /api/health` (**0 bacaan Firestore**).
 
 ---
 
-## 2. Menjalankan Kedua Server di Laptop Server
+## 2. Struktur Koleksi Firestore (Kontrak Data dengan Bagian A)
+
+Program **Bagian A** menulis ke 3 koleksi berikut (prefix default `pantau_daya_`) agar langsung terbaca oleh **Bagian B**:
+
+1. **`pantau_daya_meta` / dokumen `current`** (pembacaan paling terbaru):
+   ```json
+   {
+     "latest": {
+       "timestamp": "2026-11-29T11:07:30.599910+07:00",
+       "voltage_v": 223.1,
+       "current_a": 11.0,
+       "power_kw": 2.323,
+       "energy_kwh": 18420.001,
+       "power_factor": 0.95
+     },
+     "updated_at": "2026-11-29T11:07:30.599910+07:00"
+   }
+   ```
+   *(Catatan: `timestamp` boleh berupa tipe `Timestamp` asli Firestore atau string ISO-8601).*
+
+2. **`pantau_daya_hourly` / dokumen `YYYY-MM-DDTHH`** (rekap per jam, misal `2026-11-29T11`):
+   ```json
+   {
+     "timestamp": "2026-11-29T11:00:00+07:00",
+     "date_key": "2026-11-29",
+     "label": "11:00",
+     "consumption_kwh": 1.245,
+     "power_kw": 1.245
+   }
+   ```
+
+3. **`pantau_daya_daily` / dokumen `YYYY-MM-DD`** (rekap per hari, misal `2026-11-29`):
+   ```json
+   {
+     "timestamp": "2026-11-29T00:00:00+07:00",
+     "date_key": "2026-11-29",
+     "month_key": "2026-11",
+     "weekday_label": "Min",
+     "month_label": "29 Nov",
+     "consumption_kwh": 14.82,
+     "power_kw": 1.18
+   }
+   ```
+   *(Field `label`, `weekday_label`, `month_label`, `date_key`, dan `month_key` bersifat opsional—jika Bagian A hanya menyimpan `timestamp`, `consumption_kwh`, dan `power_kw`, Bagian B akan membentuk labelnya otomatis dari `timestamp` dalam WIB).*
+
+---
+
+## 3. Menjalankan Kedua Server di Laptop Server
 
 Buka **2 tab terminal/PowerShell** terpisah:
 
@@ -77,7 +111,6 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 copy .env.example .env
-# Edit .env jika perlu, lalu jalankan:
 python main.py
 ```
 
@@ -91,7 +124,7 @@ cp .env.example .env
 python main.py
 ```
 
-Setelah berjalan, dokumentasi interaktif REST API tersedia di `http://127.0.0.1:8000/docs`.
+Dokumentasi interaktif REST API tersedia di `http://127.0.0.1:8000/docs` (hanya berisi endpoint `GET`).
 
 ---
 
@@ -125,16 +158,9 @@ python main.py
 
 ---
 
-## 3. Uji Coba Aliran Data Sebelum PLC Terhubung
+## 4. Menjalankan Frontend Lokal Bersama Bagian B
 
-Buka terminal ke-3 untuk mengirim data sampel via `HTTP POST` ke `rest-api-server`:
-
-```powershell
-cd web-backend\rest-api-server
-.\.venv\Scripts\python.exe send_sample_reading.py
-```
-
-Lalu jalankan frontend dari root repository (`npm run dev`) dengan `.env.local`:
+Dari root repository (`npm run dev`), isi `.env.local`:
 ```dotenv
 VITE_API_BASE_URL=http://127.0.0.1:8000
 VITE_WS_URL=ws://127.0.0.1:8001/ws/live
@@ -142,7 +168,7 @@ VITE_WS_URL=ws://127.0.0.1:8001/ws/live
 
 ---
 
-## 4. Menghubungkan ke Web App Firebase via Cloudflare Tunnel (`cloudflared`)
+## 5. Menghubungkan ke Web App Firebase via Cloudflare Tunnel (`cloudflared`)
 
 Karena ada dua port di laptop server (`8000` untuk REST API, `8001` untuk WebSocket), tersedia dua cara konfigurasi di Cloudflare Tunnel:
 
@@ -159,7 +185,7 @@ ingress:
   - service: http_status:404
 ```
 - **`.env.production` frontend:** cukup isi `VITE_API_BASE_URL=https://api.domainkamu.my.id` (`VITE_WS_URL` tidak perlu diisi).
-- **`ALLOWED_ORIGINS`** di `.env` kedua server backend: tambahkan domain Firebase Hosting kalian (misal `https://nama-project.web.app,https://nama-project.firebaseapp.com`).
+- **`ALLOWED_ORIGINS`** di `.env` kedua server backend: tambahkan domain Firebase Hosting kalian (misal `https://iot-matkul-telemetri.web.app,https://iot-matkul-telemetri.firebaseapp.com`).
 
 ### Opsi B: 2 Subdomain Terpisah
 Arahkan `api.domainkamu.my.id` ke `http://localhost:8000` dan `ws.domainkamu.my.id` ke `http://localhost:8001`.
@@ -169,24 +195,3 @@ Arahkan `api.domainkamu.my.id` ke `http://localhost:8000` dan `ws.domainkamu.my.
   VITE_WS_URL=wss://ws.domainkamu.my.id/ws/live
   ```
 - **`ALLOWED_ORIGINS`** di `.env` kedua server backend: tambahkan URL Firebase Hosting kalian.
-
----
-
-## 5. Format Data untuk Python Modbus Bridge (`modbus_bridge.py`)
-
-Program Python pembaca PLC S7-1500 cukup melakukan `HTTP POST` ke `http://127.0.0.1:8000/api/readings` setiap 1–2 detik dengan JSON:
-
-```json
-{
-  "voltage_v": 222.4,
-  "current_a": 5.42,
-  "power_kw": 1.145,
-  "power_factor": 0.95,
-  "energy_kwh": 18421.25
-}
-```
-
-- `power_kw` bersifat opsional (jika tidak dikirim, server menghitung otomatis dari `(voltage_v * current_a * power_factor) / 1000`).
-- `energy_kwh` bersifat opsional (jika PLC tidak menyediakan register total kWh, server menghitung akumulasi kWh otomatis dari `power_kw * selisih_waktu`).
-- `timestamp` bersifat opsional (jika tidak dikirim, server otomatis memakai waktu WIB `UTC+7` saat request diterima).
-- Jika `INGEST_API_KEY` diisi di `.env` `rest-api-server`, sertakan header `X-API-Key: <nilai_key>` pada request `POST`.

@@ -1,22 +1,10 @@
-"""Pydantic schemas for the Pantau Daya REST API server."""
+"""Pydantic read-only schemas for the Pantau Daya Bagian B REST API server."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
-
-
-class ReadingIn(BaseModel):
-    """Telemetry payload sent by the Modbus TCP bridge."""
-
-    voltage_v: float = Field(..., ge=0, le=1000)
-    current_a: float = Field(..., ge=0, le=10000)
-    power_kw: float | None = Field(default=None, ge=0)
-    power_factor: float = Field(default=0.95, ge=0, le=1.0)
-    energy_kwh: float | None = Field(default=None, ge=0)
-    timestamp: datetime | None = None
+from pydantic import BaseModel
 
 
 class Measurement(BaseModel):
@@ -76,10 +64,3 @@ class HistoryResponse(BaseModel):
     period: Literal["day", "week", "month"]
     points: list[EnergyPoint]
     total_kwh: float
-
-
-class IngestResponse(BaseModel):
-    """Acknowledgement returned after ingesting a telemetry reading."""
-
-    status: str
-    latest: Measurement

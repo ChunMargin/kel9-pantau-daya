@@ -1,15 +1,14 @@
-"""In-memory telemetry aggregator with optional batched Cloud Firestore persistence."""
+"""Read-only Cloud Firestore query adapter with short TTL caching for Bagian B."""
 
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
-
-from models import ReadingIn
 
 LOCAL_TZ = timezone(timedelta(hours=7), "WIB")
 WEEKDAY_LABELS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
@@ -20,26 +19,81 @@ MONTH_LABELS = (
 
 MAX_HOURLY_BUCKETS = 48
 MAX_DAILY_BUCKETS = 40
-MAX_ELAPSED_HOURS = 1.0
 
 
-def _normalize_timestamp(moment: datetime | None) -> datetime:
-    if moment is None:
-        return datetime.now(LOCAL_TZ)
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=LOCAL_TZ)
-    return moment.astimezone(LOCAL_TZ)
+def _to_local_datetime(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+    else:
+        return None
+
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=LOCAL_TZ)
+    return dt.astimezone(LOCAL_TZ)
 
 
-def _prune_buckets(buckets: dict[str, dict[str, Any]], max_items: int) -> None:
-    if len(buckets) <= max_items:
-        return
-    for old_key in sorted(buckets.keys())[:-max_items]:
-        del buckets[old_key]
+def _format_timestamp(value: Any) -> str | None:
+    dt = _to_local_datetime(value)
+    return dt.isoformat() if dt is not None else None
 
 
-class EnergyStore:
-    """Thread-safe store keeping hot telemetry in RAM and flushing batches to Firestore."""
+def _normalize_measurement(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    timestamp = _format_timestamp(raw.get("timestamp"))
+    if timestamp is None:
+        return None
+    try:
+        return {
+            "timestamp": timestamp,
+            "voltage_v": round(float(raw["voltage_v"]), 1),
+            "current_a": round(float(raw["current_a"]), 2),
+            "power_kw": round(float(raw["power_kw"]), 3),
+            "energy_kwh": round(float(raw["energy_kwh"]), 3),
+            "power_factor": round(float(raw["power_factor"]), 3),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _normalize_bucket(raw: dict[str, Any] | None, doc_id: str) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    dt = _to_local_datetime(raw.get("timestamp"))
+    if dt is None:
+        return None
+    try:
+        consumption_kwh = round(float(raw.get("consumption_kwh", 0.0)), 3)
+        power_kw = round(float(raw.get("power_kw", 0.0)), 3)
+    except (TypeError, ValueError):
+        return None
+
+    date_key = str(raw.get("date_key") or dt.date().isoformat())
+    month_key = str(raw.get("month_key") or dt.strftime("%Y-%m"))
+    return {
+        "id": doc_id,
+        "timestamp": dt.isoformat(),
+        "date_key": date_key,
+        "month_key": month_key,
+        "label": str(raw.get("label") or dt.strftime("%H:%M")),
+        "weekday_label": str(raw.get("weekday_label") or WEEKDAY_LABELS[dt.weekday()]),
+        "month_label": str(raw.get("month_label") or f"{dt.day:02d} {MONTH_LABELS[dt.month - 1]}"),
+        "consumption_kwh": consumption_kwh,
+        "power_kw": power_kw,
+    }
+
+
+class FirestoreEnergyReader:
+    """Thread-safe read-only adapter querying Cloud Firestore with short TTL caches."""
 
     def __init__(
         self,
@@ -47,6 +101,8 @@ class EnergyStore:
         collection_prefix: str = "pantau_daya_",
         credentials_path: str | None = None,
         service_account_json: str | None = None,
+        latest_cache_ttl_seconds: float = 2.0,
+        history_cache_ttl_seconds: float = 15.0,
     ) -> None:
         backend = storage_backend.strip().lower()
         if backend not in ("firestore", "memory"):
@@ -59,14 +115,15 @@ class EnergyStore:
         self.collection_prefix = collection_prefix
         self.credentials_path = credentials_path
         self.service_account_json = service_account_json
+        self.latest_cache_ttl_seconds = max(0.0, float(latest_cache_ttl_seconds))
+        self.history_cache_ttl_seconds = max(0.0, float(history_cache_ttl_seconds))
 
         self._lock = threading.Lock()
-        self.latest: dict[str, Any] | None = None
-        self.hourly_buckets: dict[str, dict[str, Any]] = {}
-        self.daily_buckets: dict[str, dict[str, Any]] = {}
-        self.dirty_latest = False
-        self.dirty_hours: set[str] = set()
-        self.dirty_days: set[str] = set()
+        self._latest_cache: dict[str, Any] | None = None
+        self._latest_fetched_at = 0.0
+        self._hourly_cache: dict[str, dict[str, Any]] = {}
+        self._daily_cache: dict[str, dict[str, Any]] = {}
+        self._history_fetched_at = 0.0
         self._db: Any = None
 
         if self.storage_backend == "firestore":
@@ -115,23 +172,49 @@ class EnergyStore:
     def _collection_name(self, suffix: str) -> str:
         return f"{self.collection_prefix}{suffix}"
 
-    def load_from_firestore(self) -> None:
-        """Hydrate in-memory state from Firestore on startup."""
+    def _refresh_latest_if_needed(self) -> dict[str, Any] | None:
         if self._db is None:
-            return
+            with self._lock:
+                return dict(self._latest_cache) if self._latest_cache is not None else None
 
-        from google.cloud.firestore_v1 import Query as FirestoreQuery
+        now_mono = time.monotonic()
+        with self._lock:
+            if (
+                self._latest_fetched_at > 0.0
+                and (now_mono - self._latest_fetched_at) < self.latest_cache_ttl_seconds
+            ):
+                return dict(self._latest_cache) if self._latest_cache is not None else None
 
         meta_doc = (
             self._db.collection(self._collection_name("meta"))
             .document("current")
             .get()
         )
-        loaded_latest: dict[str, Any] | None = None
+        normalized: dict[str, Any] | None = None
         if meta_doc.exists:
             data = meta_doc.to_dict() or {}
-            if isinstance(data.get("latest"), dict):
-                loaded_latest = dict(data["latest"])
+            raw_latest = data.get("latest") if isinstance(data.get("latest"), dict) else data
+            normalized = _normalize_measurement(raw_latest)
+
+        fetched_at = time.monotonic()
+        with self._lock:
+            self._latest_cache = normalized
+            self._latest_fetched_at = fetched_at
+            return dict(normalized) if normalized is not None else None
+
+    def _refresh_history_if_needed(self) -> None:
+        if self._db is None:
+            return
+
+        now_mono = time.monotonic()
+        with self._lock:
+            if (
+                self._history_fetched_at > 0.0
+                and (now_mono - self._history_fetched_at) < self.history_cache_ttl_seconds
+            ):
+                return
+
+        from google.cloud.firestore_v1 import Query as FirestoreQuery
 
         hourly_docs = (
             self._db.collection(self._collection_name("hourly"))
@@ -141,9 +224,9 @@ class EnergyStore:
         )
         loaded_hourly: dict[str, dict[str, Any]] = {}
         for doc in hourly_docs:
-            data = doc.to_dict()
-            if isinstance(data, dict) and "timestamp" in data:
-                loaded_hourly[doc.id] = data
+            normalized = _normalize_bucket(doc.to_dict(), doc.id)
+            if normalized is not None:
+                loaded_hourly[doc.id] = normalized
 
         daily_docs = (
             self._db.collection(self._collection_name("daily"))
@@ -153,190 +236,18 @@ class EnergyStore:
         )
         loaded_daily: dict[str, dict[str, Any]] = {}
         for doc in daily_docs:
-            data = doc.to_dict()
-            if isinstance(data, dict) and "timestamp" in data:
-                loaded_daily[doc.id] = data
+            normalized = _normalize_bucket(doc.to_dict(), doc.id)
+            if normalized is not None:
+                loaded_daily[doc.id] = normalized
 
+        fetched_at = time.monotonic()
         with self._lock:
-            self.latest = loaded_latest
-            self.hourly_buckets = loaded_hourly
-            self.daily_buckets = loaded_daily
-            self.dirty_latest = False
-            self.dirty_hours.clear()
-            self.dirty_days.clear()
-
-    def flush_to_firestore(self) -> int:
-        """Write pending dirty documents to Firestore in a single batch commit."""
-        if self._db is None:
-            return 0
-
-        with self._lock:
-            if not self.dirty_latest and not self.dirty_hours and not self.dirty_days:
-                return 0
-
-            latest_snapshot = dict(self.latest) if self.latest is not None else None
-            hour_keys = list(self.dirty_hours)
-            day_keys = list(self.dirty_days)
-            hourly_snapshots = {
-                key: dict(self.hourly_buckets[key])
-                for key in hour_keys
-                if key in self.hourly_buckets
-            }
-            daily_snapshots = {
-                key: dict(self.daily_buckets[key])
-                for key in day_keys
-                if key in self.daily_buckets
-            }
-            write_latest = self.dirty_latest and latest_snapshot is not None
-
-        batch = self._db.batch()
-        writes = 0
-
-        if write_latest and latest_snapshot is not None:
-            meta_ref = self._db.collection(self._collection_name("meta")).document("current")
-            batch.set(
-                meta_ref,
-                {
-                    "latest": latest_snapshot,
-                    "updated_at": latest_snapshot["timestamp"],
-                },
-            )
-            writes += 1
-
-        hourly_col = self._db.collection(self._collection_name("hourly"))
-        for key, payload in hourly_snapshots.items():
-            batch.set(hourly_col.document(key), payload)
-            writes += 1
-
-        daily_col = self._db.collection(self._collection_name("daily"))
-        for key, payload in daily_snapshots.items():
-            batch.set(daily_col.document(key), payload)
-            writes += 1
-
-        if writes == 0:
-            return 0
-
-        batch.commit()
-
-        with self._lock:
-            if write_latest and self.latest == latest_snapshot:
-                self.dirty_latest = False
-            for key, snapshot in hourly_snapshots.items():
-                if self.hourly_buckets.get(key) == snapshot:
-                    self.dirty_hours.discard(key)
-            for key, snapshot in daily_snapshots.items():
-                if self.daily_buckets.get(key) == snapshot:
-                    self.dirty_days.discard(key)
-
-        return writes
-
-    def ingest(self, reading: ReadingIn) -> tuple[dict[str, Any], bool]:
-        """Process a reading, update aggregates, and return (latest_measurement, is_first_reading)."""
-        ts = _normalize_timestamp(reading.timestamp)
-        power_kw = (
-            round(float(reading.power_kw), 3)
-            if reading.power_kw is not None
-            else round(
-                (float(reading.voltage_v) * float(reading.current_a) * float(reading.power_factor))
-                / 1000.0,
-                3,
-            )
-        )
-
-        with self._lock:
-            is_first_reading = self.latest is None
-            if self.latest is not None:
-                prev_ts = _normalize_timestamp(datetime.fromisoformat(str(self.latest["timestamp"])))
-                elapsed_hours = max(
-                    0.0,
-                    min((ts - prev_ts).total_seconds() / 3600.0, MAX_ELAPSED_HOURS),
-                )
-                prev_energy = float(self.latest["energy_kwh"])
-                if reading.energy_kwh is not None:
-                    incoming_energy = float(reading.energy_kwh)
-                    if incoming_energy >= prev_energy:
-                        interval_kwh = incoming_energy - prev_energy
-                    else:
-                        interval_kwh = power_kw * elapsed_hours
-                    meter_kwh = round(incoming_energy, 3)
-                else:
-                    interval_kwh = power_kw * elapsed_hours
-                    meter_kwh = round(prev_energy + interval_kwh, 3)
-            else:
-                interval_kwh = 0.0
-                meter_kwh = round(float(reading.energy_kwh or 0.0), 3)
-
-            hour_start = ts.replace(minute=0, second=0, microsecond=0)
-            hour_key = hour_start.strftime("%Y-%m-%dT%H")
-            date_key = ts.date().isoformat()
-            month_key = ts.strftime("%Y-%m")
-
-            hour_bucket = self.hourly_buckets.get(hour_key)
-            if hour_bucket is None:
-                hour_bucket = {
-                    "timestamp": hour_start.isoformat(),
-                    "date_key": date_key,
-                    "label": hour_start.strftime("%H:%M"),
-                    "consumption_kwh": 0.0,
-                    "power_sum": 0.0,
-                    "sample_count": 0,
-                    "power_kw": 0.0,
-                }
-                self.hourly_buckets[hour_key] = hour_bucket
-
-            hour_bucket["consumption_kwh"] = round(
-                float(hour_bucket["consumption_kwh"]) + interval_kwh, 3
-            )
-            hour_bucket["power_sum"] = float(hour_bucket["power_sum"]) + power_kw
-            hour_bucket["sample_count"] = int(hour_bucket["sample_count"]) + 1
-            hour_bucket["power_kw"] = round(
-                float(hour_bucket["power_sum"]) / int(hour_bucket["sample_count"]), 3
-            )
-            self.dirty_hours.add(hour_key)
-            _prune_buckets(self.hourly_buckets, MAX_HOURLY_BUCKETS)
-
-            day_start = ts.replace(hour=0, minute=0, second=0, microsecond=0)
-            day_bucket = self.daily_buckets.get(date_key)
-            if day_bucket is None:
-                day_bucket = {
-                    "timestamp": day_start.isoformat(),
-                    "date_key": date_key,
-                    "month_key": month_key,
-                    "month_label": f"{ts.day:02d} {MONTH_LABELS[ts.month - 1]}",
-                    "weekday_label": WEEKDAY_LABELS[ts.weekday()],
-                    "consumption_kwh": 0.0,
-                    "power_sum": 0.0,
-                    "sample_count": 0,
-                    "power_kw": 0.0,
-                }
-                self.daily_buckets[date_key] = day_bucket
-
-            day_bucket["consumption_kwh"] = round(
-                float(day_bucket["consumption_kwh"]) + interval_kwh, 3
-            )
-            day_bucket["power_sum"] = float(day_bucket["power_sum"]) + power_kw
-            day_bucket["sample_count"] = int(day_bucket["sample_count"]) + 1
-            day_bucket["power_kw"] = round(
-                float(day_bucket["power_sum"]) / int(day_bucket["sample_count"]), 3
-            )
-            self.dirty_days.add(date_key)
-            _prune_buckets(self.daily_buckets, MAX_DAILY_BUCKETS)
-
-            measurement = {
-                "timestamp": ts.isoformat(),
-                "voltage_v": round(float(reading.voltage_v), 1),
-                "current_a": round(float(reading.current_a), 2),
-                "power_kw": power_kw,
-                "energy_kwh": meter_kwh,
-                "power_factor": round(float(reading.power_factor), 3),
-            }
-            self.latest = measurement
-            self.dirty_latest = True
-            return dict(measurement), is_first_reading
+            self._hourly_cache = loaded_hourly
+            self._daily_cache = loaded_daily
+            self._history_fetched_at = fetched_at
 
     def get_latest(self) -> dict[str, Any]:
-        with self._lock:
-            latest = dict(self.latest) if self.latest is not None else None
+        latest = self._refresh_latest_if_needed()
         return {
             "latest": latest,
             "updated_at": latest["timestamp"] if latest is not None else None,
@@ -346,46 +257,58 @@ class EnergyStore:
         self, period: Literal["day", "week", "month"]
     ) -> list[dict[str, Any]]:
         if period == "day":
-            keys = sorted(self.hourly_buckets.keys())[-24:]
+            items = sorted(
+                self._hourly_cache.values(),
+                key=lambda bucket: str(bucket["timestamp"]),
+            )[-24:]
             return [
                 {
-                    "timestamp": str(self.hourly_buckets[key]["timestamp"]),
-                    "label": str(self.hourly_buckets[key]["label"]),
-                    "consumption_kwh": round(
-                        float(self.hourly_buckets[key]["consumption_kwh"]), 3
-                    ),
-                    "power_kw": round(float(self.hourly_buckets[key]["power_kw"]), 3),
+                    "timestamp": str(bucket["timestamp"]),
+                    "label": str(bucket["label"]),
+                    "consumption_kwh": float(bucket["consumption_kwh"]),
+                    "power_kw": float(bucket["power_kw"]),
                 }
-                for key in keys
+                for bucket in items
             ]
 
         limit = 7 if period == "week" else 30
         label_field = "weekday_label" if period == "week" else "month_label"
-        keys = sorted(self.daily_buckets.keys())[-limit:]
+        items = sorted(
+            self._daily_cache.values(),
+            key=lambda bucket: str(bucket["timestamp"]),
+        )[-limit:]
         return [
             {
-                "timestamp": str(self.daily_buckets[key]["timestamp"]),
-                "label": str(self.daily_buckets[key][label_field]),
-                "consumption_kwh": round(
-                    float(self.daily_buckets[key]["consumption_kwh"]), 3
-                ),
-                "power_kw": round(float(self.daily_buckets[key]["power_kw"]), 3),
+                "timestamp": str(bucket["timestamp"]),
+                "label": str(bucket[label_field]),
+                "consumption_kwh": float(bucket["consumption_kwh"]),
+                "power_kw": float(bucket["power_kw"]),
             }
-            for key in keys
+            for bucket in items
         ]
 
     def get_series(self, period: Literal["day", "week", "month"]) -> list[dict[str, Any]]:
+        self._refresh_history_if_needed()
         with self._lock:
             return self._build_series_locked(period)
 
     def get_dashboard(self) -> dict[str, Any]:
+        latest = self._refresh_latest_if_needed()
+        self._refresh_history_if_needed()
+
         now = datetime.now(LOCAL_TZ)
         today_key = now.date().isoformat()
         month_key = now.strftime("%Y-%m")
 
         with self._lock:
-            latest = dict(self.latest) if self.latest is not None else None
-            today_bucket = self.daily_buckets.get(today_key)
+            today_bucket = next(
+                (
+                    bucket
+                    for bucket in self._daily_cache.values()
+                    if bucket.get("date_key") == today_key
+                ),
+                None,
+            )
             today_kwh = (
                 round(float(today_bucket["consumption_kwh"]), 2)
                 if today_bucket is not None
@@ -394,14 +317,14 @@ class EnergyStore:
             month_kwh = round(
                 sum(
                     float(bucket["consumption_kwh"])
-                    for bucket in self.daily_buckets.values()
+                    for bucket in self._daily_cache.values()
                     if bucket.get("month_key") == month_key
                 ),
                 2,
             )
             today_hours = [
                 bucket
-                for bucket in self.hourly_buckets.values()
+                for bucket in self._hourly_cache.values()
                 if bucket.get("date_key") == today_key
             ]
             peak_hour = None
