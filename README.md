@@ -1,76 +1,105 @@
-# Pantau Daya - Kelompok 9
+# Pantau Daya — Kelompok 9
 
-Telemetri dan Jaringan Komunikasi  
-Anggota Kelompok: Noe, Nasikhul Amin, Rangga
+**Mata Kuliah:** Telemetri dan Jaringan Komunikasi  
+**Anggota Kelompok:** Noe, Nasikhul Amin, Rangga
 
-Dashboard monitoring konsumsi energi listrik satu fasa berbasis React, TypeScript, dan Vite. Data pengukuran yang ditampilkan meliputi tegangan (V), arus (A), daya aktif (kW), energi kumulatif (kWh), dan faktor daya, disertai grafik konsumsi 24 jam, rekap 7 hari/30 hari, serta jam konsumsi tertinggi.
+Dashboard monitoring konsumsi energi listrik satu fasa berbasis **React, TypeScript, dan Vite**. Sistem menampilkan parameter kelistrikan secara *real-time*—meliputi tegangan (`V`), arus (`A`), daya aktif (`kW`), energi kumulatif (`kWh`), dan faktor daya—disertai grafik konsumsi 24 jam, rekap 7 hari dan 30 hari, total penggunaan, serta jam konsumsi tertinggi.
 
-Status perangkat pada dashboard tampil **Aktif** apabila timestamp pengukuran terakhir masih berada dalam **30 detik** terakhir; jika tidak ada pembaruan baru melewati batas tersebut, status berubah menjadi **Tidak aktif**.
+Status perangkat pada dashboard tampil **Aktif** apabila `timestamp` pengukuran terakhir berada dalam **30 detik** terakhir (zona waktu `Asia/Jakarta` / WIB); apabila tidak ada pembaruan melewati batas tersebut, status otomatis berubah menjadi **Tidak aktif**.
 
 ---
 
-## Arsitektur Sistem (Modular Non-Monolit)
+## 1. Arsitektur Sistem End-to-End (Modular Non-Monolit)
 
-Aplikasi web ini dirancang agar **tidak mengakses database secara langsung** dari browser. Seluruh alur pengambilan data (**Bagian B: Database sampai Web Dashboard**) berjalan secara modular dan berurutan:
+Sistem dirancang terpisah secara modular agar **Web Dashboard tidak pernah mengakses Cloud Firestore secara langsung** dan setiap lapisan memiliki tanggung jawab yang jelas:
 
 ```text
-[Cloud Firestore] ──▶ [rest-api-server (:8000)] ──▶ [websocket-server / Web Bridge (:8001)] ──▶ [Web Dashboard]
+[BAGIAN A: Akuisisi Data (PLC / Sensor -> Database)]
+  Sensor -> ESP32 -> PLC Siemens S7-1500 (Modbus TCP) -> Python Bridge -> API Gateway (POST)
+                                                                                 │
+                                                                                 ▼
+                                                                    [Cloud Firestore]
+                                                                    (iot-matkul-telemetri)
+                                                                                 │
+                                                                                 ▼
+[BAGIAN B: Pengambilan Data (Database -> Web Dashboard)]
+  [rest-api-server (:8000)]  ──(HTTP GET)──▶  [websocket-server (:8001)]  ──(HTTP + WS /ws/live)──▶  [Web Dashboard]
+     Read-Only Firestore                         Python Web Bridge          (via Cloudflare Tunnel)    (Firebase Hosting)
 ```
 
-- **Bagian A** (akuisisi data dari PLC/sensor melalui Modbus TCP Bridge dan penulisan ke Cloud Firestore) berjalan terpisah di luar folder frontend dan `web-backend/`.
-- **`web-backend/`** berisi dua server Python terpisah khusus untuk **Bagian B** (membaca data dari Firestore melalui REST API, lalu meneruskannya via HTTP & WebSocket ke Web Dashboard).
-- **`simulate-data/`** adalah simulator lokal berbasis data acak di memori RAM untuk keperluan pengembangan tampilan UI tanpa koneksi database.
+- **Bagian A (Akuisisi Data):** Mengambil data dari sensor/PLC dan menuliskannya ke Cloud Firestore. Berjalan terpisah dari folder frontend dan `web-backend/`.
+- **Bagian B (`web-backend/`):** Terdiri dari dua layanan Python independen—[`rest-api-server`](./web-backend/rest-api-server/README.md) (`:8000`) sebagai API Gateway *read-only* dan [`websocket-server`](./web-backend/websocket-server/README.md) (`:8001`) sebagai Python Web Bridge. **Keduanya dapat dijalankan di satu komputer maupun di komputer/server yang terpisah.**
+- **Frontend (`src/`):** Aplikasi React + TypeScript yang hanya berkomunikasi melalui satu pintu (`websocket-server` / domain tunnel).
+
+### Ringkasan Teknologi (*Tech Stack*)
+
+| Lapisan | Teknologi |
+| :--- | :--- |
+| **Web Dashboard** | React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons |
+| **Python Web Bridge** | Python 3.10+, FastAPI, Uvicorn, HTTPX, WebSockets |
+| **REST API Gateway (Bagian B)** | Python 3.10+, FastAPI, Uvicorn, Pydantic v2, Firebase Admin SDK |
+| **Database & Hosting** | Google Cloud Firestore (Spark Plan, Production Rules), Firebase Hosting |
+| **Reverse Tunneling** | Cloudflare Zero Trust Tunnel (`cloudflared`) |
 
 ---
 
-## Menjalankan di Lokal
+## 2. Skenario Menjalankan Sistem
 
-Pilih salah satu sumber data backend di bawah ini sebelum menjalankan frontend:
+Pilih skenario sesuai kebutuhan pengembangan, pengujian, atau deployment:
 
-### Opsi A — Menggunakan Backend Produksi + Cloud Firestore (`web-backend/`)
+### Opsi A — Backend Modular Produksi + Cloud Firestore (`web-backend/`)
 
-1. Siapkan `serviceAccountKey.json` di `web-backend/rest-api-server/` (lihat panduan lengkap di [web-backend/README.md](./web-backend/README.md)).
-2. Jalankan **`rest-api-server`** pada port `8000` (Terminal 1) dan **`websocket-server`** pada port `8001` (Terminal 2) menggunakan `.venv`.
-3. Di root repository, buat file `.env.local` berisi:
-   ```dotenv
-   VITE_API_BASE_URL=http://127.0.0.1:8001
-   ```
-4. Jalankan web app (Terminal 3):
-   ```bash
-   npm install
-   npm run dev
-   ```
+1. **Mode Satu Komputer (Lokal / Server Tunggal):**
+   - Letakkan `serviceAccountKey.json` di `web-backend/rest-api-server/`.
+   - Jalankan kedua modul backend sekaligus lewat `web-backend\run-all.bat`, atau jalankan satu per satu di 2 terminal dengan `powershell -ExecutionPolicy Bypass -File .\run.ps1` (lihat panduan lengkap di [web-backend/README.md](./web-backend/README.md)).
+   - Di root repository, buat `.env.local`:
+     ```dotenv
+     VITE_API_BASE_URL=http://127.0.0.1:8001
+     ```
+   - Jalankan frontend di terminal baru:
+     ```bash
+     npm install
+     npm run dev
+     ```
 
-> Untuk detail instalasi `.venv` di laptop lain, struktur koleksi Firestore, dan pengaturan Cloudflare Tunnel, baca [web-backend/README.md](./web-backend/README.md).
+2. **Mode Multi-Server / Komputer Terpisah (Terdistribusi):**
+   - **Komputer 1** hanya menjalankan **`web-backend/rest-api-server`** (`HOST=0.0.0.0`, `PORT=8000`) dan menyimpan `serviceAccountKey.json`.
+   - **Komputer 2** hanya menjalankan **`web-backend/websocket-server`** (`REST_API_BASE_URL=http://<IP_KOMPUTER_1>:8000`, `PORT=8001`) **tanpa** membutuhkan `serviceAccountKey.json`.
+   - Cocok untuk memisahkan server penyimpan kredensial database dari server *edge* / Cloudflare Tunnel, baik dalam satu jaringan LAN maupun lintas internet (via Tailscale/ZeroTier atau tunnel internal).
+   - Ikuti panduan lengkap langkah demi langkah (termasuk aturan Firewall & verifikasi) di **[Skenario 2: Menjalankan Tiap Modul di Server Terpisah](./web-backend/README.md#5-skenario-2-menjalankan-tiap-modul-di-server-terpisah)**.
 
 ---
 
-### Opsi B — Menggunakan Simulator Lokal Tanpa Database (`simulate-data/`)
+### Opsi B — Menguji Alur Firestore Penuh dengan Simulator Pengirim Data (`simulate-data/generate data & send to firestore/`)
 
-Python 3.10 atau yang lebih baru diperlukan.
+Gunakan opsi ini apabila perangkat keras PLC/ESP32 (Bagian A) belum dinyalakan, tetapi Anda ingin mengisi data *real-time* dan riwayat 35 hari ke Cloud Firestore agar bisa langsung dilihat melalui `web-backend/` dan Web Dashboard.
+
+1. Pastikan `serviceAccountKey.json` sudah tersedia di `web-backend/rest-api-server/` (simulator otomatis mendeteksinya) atau salin ke folder simulator.
+2. Jalankan simulator (perhatikan tanda kutip karena nama folder mengandung spasi dan `&`):
+   ```powershell
+   cd "simulate-data\generate data & send to firestore"
+   powershell -ExecutionPolicy Bypass -File .\run.ps1
+   ```
+3. Jalankan `web-backend/` dan frontend seperti pada **Opsi A**.
+
+> Detail opsi CLI (`--interval`, `--seed-only`, `--reseed`, dll.) tersedia di [simulate-data/generate data & send to firestore/README.md](./simulate-data/generate%20data%20%26%20send%20to%20firestore/README.md).
+
+---
+
+### Opsi C — Simulator Lokal Murni di RAM Tanpa Database (`simulate-data/restapi+websocket/`)
+
+Gunakan opsi ini untuk pengembangan tampilan UI secara cepat tanpa Cloud Firestore dan tanpa `serviceAccountKey.json` (data sintetis dihitung di memori RAM).
 
 1. **Terminal 1 — Jalankan simulator Python (Port `8000`):**
-   ```bash
-   cd simulate-data
+   ```powershell
+   cd "simulate-data\restapi+websocket"
    python -m venv .venv
-   ```
-   Aktifkan virtual environment:
-   ```bash
-   # Windows PowerShell
-   .\.venv\Scripts\Activate.ps1
-
-   # macOS / Linux
-   source .venv/bin/activate
-   ```
-   Pasang dependensi dan jalankan simulator:
-   ```bash
+   .\.venv\Scripts\Activate.ps1       # Linux/macOS: source .venv/bin/activate
    pip install -r requirements.txt
    python -m uvicorn api:app --reload --host 127.0.0.1 --port 8000
    ```
-   Simulator menghasilkan data sintetis di memori RAM (tidak disimpan ke database).
-
 2. **Terminal 2 — Jalankan web app:**
-   Buat `.env.local` di root repo:
+   Buat `.env.local` di root repository:
    ```dotenv
    VITE_API_BASE_URL=http://127.0.0.1:8000
    ```
@@ -80,30 +109,54 @@ Python 3.10 atau yang lebih baru diperlukan.
    npm run dev
    ```
 
-Buka URL lokal yang dicetak Vite (umumnya `http://localhost:5173`). Frontend hanya menampilkan data yang diterima dari backend; jika backend belum menyala, dashboard menampilkan status *offline* dan placeholder.
+Buka URL lokal yang dicetak Vite (umumnya `http://localhost:5173`). Jika backend belum menyala, dashboard akan menampilkan status *offline* dan placeholder.
 
 ---
 
-## Build, Firebase Hosting, dan Cloudflare Tunnel
+## 3. Build Produksi, Firebase Hosting, dan Cloudflare Tunnel
 
-Pada mode produksi:
-1. Jalankan `web-backend/rest-api-server` (`:8000`) dan `web-backend/websocket-server` (`:8001`) di laptop server.
-2. Ekspos **hanya port `8001`** (`http://localhost:8001`) ke domain HTTPS milik tim menggunakan **Cloudflare Tunnel (`cloudflared`)**.
-3. Tambahkan domain Firebase Hosting ke `ALLOWED_ORIGINS` di `web-backend/websocket-server/.env` (misalnya `https://iot-matkul-telemetri.web.app,https://iot-matkul-telemetri.firebaseapp.com`).
-4. Set `VITE_API_BASE_URL` pada `.env.production` ke URL HTTPS tunnel tersebut **sebelum** menjalankan build (jangan pernah menaruh kredensial backend di variabel `VITE_*`):
+Pada lingkungan produksi:
+
+1. Jalankan `rest-api-server` (`:8000`) dan `websocket-server` (`:8001`) di satu komputer atau di server terpisah.
+2. Ekspos **hanya endpoint `websocket-server` (`http://127.0.0.1:8001`)** ke domain HTTPS milik tim menggunakan **Cloudflare Tunnel (`cloudflared`)**.
+3. Pastikan domain Firebase Hosting tercantum pada `ALLOWED_ORIGINS` di `web-backend/websocket-server/.env`:
+   ```dotenv
+   ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://iot-matkul-telemetri.web.app,https://iot-matkul-telemetri.firebaseapp.com
+   ```
+4. Pastikan `.env.production` di root repository mengarah ke domain HTTPS tunnel (`VITE_API_BASE_URL=https://api-sim.chunmargin.my.id`) **sebelum** melakukan build (jangan pernah menyimpan kredensial rahasia di variabel `VITE_*`):
    ```bash
    npm run build
    firebase deploy --only hosting
    ```
 
-Konfigurasi `firebase.json` sudah mengarahkan Firebase Hosting ke folder `dist` dan menangani routing SPA. Folder `web-backend` dan `simulate-data` berada di luar `dist` sehingga tidak ikut terunggah ke Firebase Hosting.
+Konfigurasi `firebase.json` sudah mengarahkan Firebase Hosting ke folder `dist/` dan menangani routing SPA. Folder `web-backend/` dan `simulate-data/` berada di luar `dist/` sehingga tidak ikut terunggah ke Firebase Hosting.
 
 ---
 
-## Struktur Repository
+## 4. Struktur Direktori Repository
 
-- `src/` — aplikasi dashboard React (`App.tsx`, klien HTTP/WebSocket `api.ts`, tipe data `types.ts`).
-- `web-backend/rest-api-server/` — REST API Server Bagian B (FastAPI `HTTP GET` read-only + Cloud Firestore, berbasis `.venv`).
-- `web-backend/websocket-server/` — Python WebSocket Bridge (mengambil data dari `rest-api-server` lalu melayani HTTP & `WS /ws/live` ke Web Dashboard, berbasis `.venv`).
-- `web-backend/README.md` — panduan lengkap setup `.venv`, Firestore, kontrak data Bagian A, Cloudflare Tunnel, dan troubleshooting.
-- `simulate-data/` — API simulator data sintetis di memori untuk pengembangan UI tanpa database.
+```text
+kel9-pantau-daya/
+├── src/                                            # Aplikasi Web Dashboard (React + TypeScript + Vite)
+│   ├── App.tsx                                     # Tampilan utama dashboard, kartu metrik, & grafik
+│   ├── api.ts                                      # Klien HTTP & WebSocket (/api/dashboard, /ws/live)
+│   └── types.ts                                    # Definisi tipe data TypeScript
+├── web-backend/                                    # Backend Bagian B (Database -> Web Dashboard)
+│   ├── README.md                                   # Panduan lengkap (single-server & multi-server)
+│   ├── run-all.bat                                 # Peluncur cepat 2 terminal di Windows
+│   ├── rest-api-server/                            # Modul 1: REST API Read-Only Firestore (Port 8000)
+│   │   ├── README.md                               # Dokumentasi khusus modul rest-api-server
+│   │   ├── main.py, models.py, storage.py          # Server FastAPI + adapter Firestore + TTL cache
+│   │   ├── requirements.txt, .env.example, run.ps1
+│   └── websocket-server/                           # Modul 2: Python WebSocket Bridge (Port 8001)
+│       ├── README.md                               # Dokumentasi khusus modul websocket-server
+│       ├── main.py                                 # Server FastAPI proxy HTTP + broadcast WS /ws/live
+│       ├── requirements.txt, .env.example, run.ps1
+├── simulate-data/                                  # Alat bantu simulasi untuk pengujian
+│   ├── generate data & send to firestore/          # Simulator penulis data historis & live ke Firestore
+│   │   └── README.md
+│   └── restapi+websocket/                          # Simulator REST + WebSocket lokal di memori RAM
+├── firebase.json & .firebaserc                     # Konfigurasi deploy Firebase Hosting (iot-matkul-telemetri)
+├── .env.example & .env.production                  # Template & konfigurasi URL API frontend
+└── README.md                                       # Dokumentasi utama proyek
+```
