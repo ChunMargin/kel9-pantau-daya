@@ -33,7 +33,8 @@ type ConnectionState = "connecting" | "live" | "offline";
 type Theme = "light" | "dark";
 type NavSection = "overview" | "history" | "details";
 
-const DEVICE_STALE_AFTER_MS = 15_000;
+const DEVICE_STALE_AFTER_MS = 30_000;
+const CLOCK_SKEW_TOLERANCE_MS = 15_000;
 
 const PERIODS: { value: HistoryPeriod; label: string }[] = [
   { value: "day", label: "24 jam" },
@@ -65,7 +66,11 @@ function isDeviceActive(timestamp: string | undefined, now: Date): boolean {
   if (!timestamp) return false;
   const updatedAt = Date.parse(timestamp);
   const age = now.getTime() - updatedAt;
-  return Number.isFinite(updatedAt) && age >= 0 && age <= DEVICE_STALE_AFTER_MS;
+  return (
+    Number.isFinite(updatedAt) &&
+    age >= -CLOCK_SKEW_TOLERANCE_MS &&
+    age <= DEVICE_STALE_AFTER_MS
+  );
 }
 
 function formatDate(timestamp: Date): string {
@@ -306,11 +311,11 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#top" aria-label="Pantau Daya, beranda">
+        <a className="brand" href="#top" aria-label="Kelompok 9, beranda">
           <span className="brand-mark" aria-hidden="true">
             <Zap size={16} strokeWidth={1.5} />
           </span>
-          <span className="brand-name">Pantau Daya</span>
+          <span className="brand-name">Web Dashboard   Kelompok 9</span>
         </a>
 
         <div className="sidebar-section-label">Navigasi</div>
@@ -370,7 +375,7 @@ function App() {
               <span className="brand-mark" aria-hidden="true">
                 <Zap size={16} strokeWidth={1.5} />
               </span>
-              <span className="brand-name">Pantau Daya</span>
+              <span className="brand-name">Kelompok 9</span>
             </a>
             <span className="topbar-context">{formattedDate}</span>
           </div>
@@ -740,7 +745,7 @@ function App() {
                 </div>
                 <div className="spec-row">
                   <dt>Batas waktu aktif</dt>
-                  <dd className="mono">15 detik</dd>
+                  <dd className="mono">30 detik</dd>
                 </div>
                 <div className="spec-row">
                   <dt>Zona waktu</dt>

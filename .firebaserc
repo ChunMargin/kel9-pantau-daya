@@ -1,0 +1,7 @@
+{
+  "projects": {
+    "default": "iot-matkul-telemetri"
+  },
+  "targets": {},
+  "etags": {}
+}
