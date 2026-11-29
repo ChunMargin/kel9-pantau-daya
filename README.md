@@ -1,86 +1,109 @@
 # Pantau Daya - Kelompok 9
 
 Telemetri dan Jaringan Komunikasi  
-Anggota Kelompok : Noe, Nasikhul Amin, Rangga
+Anggota Kelompok: Noe, Nasikhul Amin, Rangga
 
-Dashboard monitoring konsumsi energi listrik dengan React, TypeScript, dan Vite. Data pengukuran yang ditampilkan meliputi tegangan, arus, daya aktif, energi (kWh), dan faktor daya, disertai grafik 24 jam, rekap 7 hari/30 hari, serta jam konsumsi tertinggi.
+Dashboard monitoring konsumsi energi listrik satu fasa berbasis React, TypeScript, dan Vite. Data pengukuran yang ditampilkan meliputi tegangan (V), arus (A), daya aktif (kW), energi kumulatif (kWh), dan faktor daya, disertai grafik konsumsi 24 jam, rekap 7 hari/30 hari, serta jam konsumsi tertinggi.
 
-## Menjalankan di lokal
+Status perangkat pada dashboard tampil **Aktif** apabila timestamp pengukuran terakhir masih berada dalam **30 detik** terakhir; jika tidak ada pembaruan baru melewati batas tersebut, status berubah menjadi **Tidak aktif**.
 
-Gunakan dua terminal. Frontend dijalankan dari root repo, sedangkan API Python dijalankan dari folder `simulate-data`.
+---
 
-### 1. Jalankan simulator Python
+## Arsitektur Sistem (Modular Non-Monolit)
+
+Aplikasi web ini dirancang agar **tidak mengakses database secara langsung** dari browser. Seluruh alur pengambilan data (**Bagian B: Database sampai Web Dashboard**) berjalan secara modular dan berurutan:
+
+```text
+[Cloud Firestore] ──▶ [rest-api-server (:8000)] ──▶ [websocket-server / Web Bridge (:8001)] ──▶ [Web Dashboard]
+```
+
+- **Bagian A** (akuisisi data dari PLC/sensor melalui Modbus TCP Bridge dan penulisan ke Cloud Firestore) berjalan terpisah di luar folder frontend dan `web-backend/`.
+- **`web-backend/`** berisi dua server Python terpisah khusus untuk **Bagian B** (membaca data dari Firestore melalui REST API, lalu meneruskannya via HTTP & WebSocket ke Web Dashboard).
+- **`simulate-data/`** adalah simulator lokal berbasis data acak di memori RAM untuk keperluan pengembangan tampilan UI tanpa koneksi database.
+
+---
+
+## Menjalankan di Lokal
+
+Pilih salah satu sumber data backend di bawah ini sebelum menjalankan frontend:
+
+### Opsi A — Menggunakan Backend Produksi + Cloud Firestore (`web-backend/`)
+
+1. Siapkan `serviceAccountKey.json` di `web-backend/rest-api-server/` (lihat panduan lengkap di [web-backend/README.md](./web-backend/README.md)).
+2. Jalankan **`rest-api-server`** pada port `8000` (Terminal 1) dan **`websocket-server`** pada port `8001` (Terminal 2) menggunakan `.venv`.
+3. Di root repository, buat file `.env.local` berisi:
+   ```dotenv
+   VITE_API_BASE_URL=http://127.0.0.1:8001
+   ```
+4. Jalankan web app (Terminal 3):
+   ```bash
+   npm install
+   npm run dev
+   ```
+
+> Untuk detail instalasi `.venv` di laptop lain, struktur koleksi Firestore, dan pengaturan Cloudflare Tunnel, baca [web-backend/README.md](./web-backend/README.md).
+
+---
+
+### Opsi B — Menggunakan Simulator Lokal Tanpa Database (`simulate-data/`)
 
 Python 3.10 atau yang lebih baru diperlukan.
 
-```bash
-cd simulate-data
-python -m venv .venv
-```
+1. **Terminal 1 — Jalankan simulator Python (Port `8000`):**
+   ```bash
+   cd simulate-data
+   python -m venv .venv
+   ```
+   Aktifkan virtual environment:
+   ```bash
+   # Windows PowerShell
+   .\.venv\Scripts\Activate.ps1
 
-Aktifkan virtual environment:
+   # macOS / Linux
+   source .venv/bin/activate
+   ```
+   Pasang dependensi dan jalankan simulator:
+   ```bash
+   pip install -r requirements.txt
+   python -m uvicorn api:app --reload --host 127.0.0.1 --port 8000
+   ```
+   Simulator menghasilkan data sintetis di memori RAM (tidak disimpan ke database).
 
-```bash
-# macOS / Linux
-source .venv/bin/activate
+2. **Terminal 2 — Jalankan web app:**
+   Buat `.env.local` di root repo:
+   ```dotenv
+   VITE_API_BASE_URL=http://127.0.0.1:8000
+   ```
+   Lalu jalankan:
+   ```bash
+   npm install
+   npm run dev
+   ```
 
-# Windows PowerShell
-.venv\Scripts\Activate.ps1
-```
+Buka URL lokal yang dicetak Vite (umumnya `http://localhost:5173`). Frontend hanya menampilkan data yang diterima dari backend; jika backend belum menyala, dashboard menampilkan status *offline* dan placeholder.
 
-Lalu pasang dependensi dan jalankan API:
+---
 
-```bash
-pip install -r requirements.txt
-python -m uvicorn api:app --reload --host 127.0.0.1 --port 8000
-```
+## Build, Firebase Hosting, dan Cloudflare Tunnel
 
-API menyediakan `GET /api/dashboard`, `GET /api/history?period=day|week|month`, `GET /api/health`, dan WebSocket `/ws/live`. Data historis simulasi dibuat di memori saat API dimulai.
+Pada mode produksi:
+1. Jalankan `web-backend/rest-api-server` (`:8000`) dan `web-backend/websocket-server` (`:8001`) di laptop server.
+2. Ekspos **hanya port `8001`** (`http://localhost:8001`) ke domain HTTPS milik tim menggunakan **Cloudflare Tunnel (`cloudflared`)**.
+3. Tambahkan domain Firebase Hosting ke `ALLOWED_ORIGINS` di `web-backend/websocket-server/.env` (misalnya `https://iot-matkul-telemetri.web.app,https://iot-matkul-telemetri.firebaseapp.com`).
+4. Set `VITE_API_BASE_URL` pada `.env.production` ke URL HTTPS tunnel tersebut **sebelum** menjalankan build (jangan pernah menaruh kredensial backend di variabel `VITE_*`):
+   ```bash
+   npm run build
+   firebase deploy --only hosting
+   ```
 
-Simulator ini menghasilkan data sintetis di memori untuk pengembangan; data tidak disimpan ke database dan bukan pengukuran perangkat sungguhan.
-Status perangkat pada dashboard aktif hanya jika pengukuran terakhir diterima dalam 15 detik terakhir; jika client berhenti mengirim pembaruan, status berubah menjadi tidak aktif.
+Konfigurasi `firebase.json` sudah mengarahkan Firebase Hosting ke folder `dist` dan menangani routing SPA. Folder `web-backend` dan `simulate-data` berada di luar `dist` sehingga tidak ikut terunggah ke Firebase Hosting.
 
-### 2. Jalankan web app
+---
 
-Di terminal kedua, dari root repo:
+## Struktur Repository
 
-```bash
-npm install
-npm run dev
-```
-
-Buka URL lokal yang dicetak Vite (umumnya `http://localhost:5173`). Frontend hanya menampilkan data yang diterima dari API. Jika API tidak aktif, dashboard menunjukkan status offline dan placeholder; frontend tidak membuat data simulasi.
-
-Alamat API lokal dapat diubah melalui `.env.local`:
-
-```dotenv
-VITE_API_BASE_URL=http://127.0.0.1:8000
-```
-
-Lihat `.env.example` untuk nilai awal. Perubahan variabel Vite berlaku setelah dev server dijalankan ulang.
-
-## Build dan Firebase Hosting
-
-```bash
-npm run build
-```
-
-Konfigurasi `firebase.json` sudah mengarahkan Firebase Hosting ke folder `dist` dan menangani routing SPA. Karena `simulate-data` berada di luar `dist`, Firebase Hosting tidak mengunggah folder tersebut; aturan ignore tambahan tidak diperlukan. Setelah Firebase CLI diinisialisasi dengan project Firebase milik tim:
-
-```bash
-firebase deploy --only hosting
-```
-
-Hosting hanya menyajikan frontend statis. Untuk menerima data realtime setelah deploy, deploy API/simulator ke layanan backend terpisah (misalnya Cloud Run), lalu set `VITE_API_BASE_URL` ke URL HTTPS API tersebut **sebelum** menjalankan `npm run build`. Untuk origin Firebase produksi, tambahkan domain web ke `SIMULATOR_ALLOWED_ORIGINS` pada layanan API. Jangan menyimpan kredensial backend di variabel `VITE_*`; variabel tersebut dimasukkan ke bundle browser.
-
-`simulate-data/Dockerfile` dapat digunakan sebagai awal deploy service demo ke Cloud Run. Untuk penggunaan produksi, ganti simulator sintetis dengan API/gateway dan penyimpanan historis yang sebenarnya.
-
-## Struktur utama
-
-- `src/` — aplikasi dashboard React dan klien REST/WebSocket.
-- `web-backend/rest-api-server/` — REST API Server terpisah (FastAPI + Cloud Firestore, berbasis `.venv`) untuk produksi.
-- `web-backend/websocket-server/` — Python WebSocket Bridge terpisah yang mengambil data dari REST API Server lalu mengirimnya secara real-time ke Web Dashboard.
-- `web-backend/README.md` — panduan lengkap instalasi `.venv`, Firestore, dan Cloudflare Tunnel untuk kedua server backend.
-- `simulate-data/generate_data.py` — membentuk data sintetis yang digunakan API simulator.
-- `simulate-data/api.py` — API REST dan WebSocket lokal untuk data simulasi realtime.
-- `simulate-data/Dockerfile` — image service simulator untuk deploy terpisah.
+- `src/` — aplikasi dashboard React (`App.tsx`, klien HTTP/WebSocket `api.ts`, tipe data `types.ts`).
+- `web-backend/rest-api-server/` — REST API Server Bagian B (FastAPI `HTTP GET` read-only + Cloud Firestore, berbasis `.venv`).
+- `web-backend/websocket-server/` — Python WebSocket Bridge (mengambil data dari `rest-api-server` lalu melayani HTTP & `WS /ws/live` ke Web Dashboard, berbasis `.venv`).
+- `web-backend/README.md` — panduan lengkap setup `.venv`, Firestore, kontrak data Bagian A, Cloudflare Tunnel, dan troubleshooting.
+- `simulate-data/` — API simulator data sintetis di memori untuk pengembangan UI tanpa database.

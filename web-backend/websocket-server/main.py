@@ -1,4 +1,4 @@
-"""Python Web Bridge: polls the REST API Server (HTTP GET) and pushes via WebSocket."""
+"""Python Web Bridge: fetches data from REST API Server and serves HTTP + WebSocket to the Web App."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ import os
 import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 
 try:
@@ -86,7 +86,7 @@ def _is_local_url(url: str) -> bool:
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def _urllib_get_json(url: str, timeout: float = 4.0) -> dict[str, Any]:
+def _urllib_get_json(url: str, timeout: float = 8.0) -> dict[str, Any]:
     request = urllib.request.Request(url, method="GET")
     opener = _NO_PROXY_OPENER if _is_local_url(url) else urllib.request.build_opener()
     with opener.open(request, timeout=timeout) as response:
@@ -96,15 +96,31 @@ def _urllib_get_json(url: str, timeout: float = 4.0) -> dict[str, Any]:
 async def _http_get_json(url: str, client: Any | None = None) -> dict[str, Any]:
     if httpx is not None:
         if client is not None:
-            response = await client.get(url, timeout=4.0)
+            response = await client.get(url, timeout=8.0)
         else:
             async with httpx.AsyncClient(trust_env=not _is_local_url(url)) as temp_client:
-                response = await temp_client.get(url, timeout=4.0)
+                response = await temp_client.get(url, timeout=8.0)
         response.raise_for_status()
         data = response.json()
     else:
-        data = await asyncio.to_thread(_urllib_get_json, url, 4.0)
+        data = await asyncio.to_thread(_urllib_get_json, url, 8.0)
     return data if isinstance(data, dict) else {}
+
+
+async def _fetch_rest_endpoint(path: str, client: Any | None = None) -> dict[str, Any]:
+    """Forward a GET request to REST API Server (port 8000) and raise 502 if unreachable."""
+    url = f"{REST_API_BASE_URL}{path}"
+    try:
+        data = await _http_get_json(url, client)
+        manager.rest_api_reachable = True
+        return data
+    except Exception as exc:
+        manager.rest_api_reachable = False
+        logger.warning("Gagal mengambil %s dari REST API: %s", url, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="REST API Server (port 8000) tidak dapat dijangkau",
+        ) from exc
 
 
 async def check_rest_api_health(client: Any | None = None) -> bool:
@@ -141,14 +157,6 @@ async def fetch_latest_from_rest_api(
         return None
 
 
-async def _poll_loop() -> None:
-    if httpx is not None:
-        async with httpx.AsyncClient(trust_env=not _is_local_url(REST_API_BASE_URL)) as client:
-            await _run_poll_iterations(client)
-    else:
-        await _run_poll_iterations(None)
-
-
 async def _run_poll_iterations(client: Any | None) -> None:
     idle_elapsed = 0.0
     while True:
@@ -168,9 +176,18 @@ async def _run_poll_iterations(client: Any | None) -> None:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
-    await check_rest_api_health()
-    poll_task = asyncio.create_task(_poll_loop())
+async def lifespan(app_instance: FastAPI):
+    http_client = (
+        httpx.AsyncClient(
+            trust_env=not _is_local_url(REST_API_BASE_URL),
+            timeout=8.0,
+        )
+        if httpx is not None
+        else None
+    )
+    app_instance.state.http_client = http_client
+    await check_rest_api_health(http_client)
+    poll_task = asyncio.create_task(_run_poll_iterations(http_client))
     try:
         yield
     finally:
@@ -179,11 +196,13 @@ async def lifespan(_: FastAPI):
             await poll_task
         except asyncio.CancelledError:
             pass
+        if http_client is not None:
+            await http_client.aclose()
 
 
 app = FastAPI(
     title="Pantau Daya WebSocket Bridge",
-    description="Python Web Bridge yang mengambil data dari REST API Server (HTTP GET) dan mengirimkannya secara real-time ke Web Dashboard melalui WebSocket.",
+    description="Python Web Bridge yang mengambil data dari REST API Server (port 8000) dan menyajikan endpoint dashboard, historis, serta WebSocket /ws/live ke Web Dashboard.",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -209,11 +228,30 @@ def health() -> dict[str, object]:
     }
 
 
+@app.get("/api/dashboard")
+async def dashboard() -> dict[str, Any]:
+    client = getattr(app.state, "http_client", None)
+    data = await _fetch_rest_endpoint("/api/dashboard", client)
+    latest = data.get("latest")
+    if isinstance(latest, dict):
+        manager.last_latest = latest
+    return data
+
+
+@app.get("/api/history")
+async def history(
+    period: Literal["day", "week", "month"] = Query(default="day"),
+) -> dict[str, Any]:
+    client = getattr(app.state, "http_client", None)
+    return await _fetch_rest_endpoint(f"/api/history?period={period}", client)
+
+
 @app.websocket("/ws/live")
 async def live_feed(websocket: WebSocket) -> None:
     await manager.connect(websocket)
     try:
-        initial = await fetch_latest_from_rest_api() or manager.last_latest
+        client = getattr(app.state, "http_client", None)
+        initial = await fetch_latest_from_rest_api(client) or manager.last_latest
         if initial is not None:
             await websocket.send_json(initial)
         while True:
