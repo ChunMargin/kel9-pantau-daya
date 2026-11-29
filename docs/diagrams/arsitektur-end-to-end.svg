@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="808" viewBox="0 0 1280 808" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Pantau Daya — Arsitektur Sistem End-to-End</title>
+  <desc id="arch-desc">Diagram dua bagian modular Pantau Daya: Bagian A mengakuisisi data dari sensor meter listrik, ESP32, PLC Siemens S7-1500 dengan HMI lokal paralel, Python Bridge, dan API Gateway ke Cloud Firestore. Bagian B membaca Firestore secara read-only melalui rest-api-server (:8000) dan websocket-server (:8001) via Cloudflare Tunnel ke Web Dashboard di Firebase Hosting.</desc>
+  <defs>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#71717a"/>
+    </marker>
+    <style>
+      .sans { font-family: 'IBM Plex Sans', 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: 'IBM Plex Mono', Consolas, Menlo, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0.5" y="0.5" width="1279" height="807" rx="16" fill="#141415" stroke="#2e2e32" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="48" y="56" class="sans" font-size="22" font-weight="500" fill="#ededed">Pantau Daya — arsitektur sistem end-to-end</text>
+  <text x="48" y="82" class="sans" font-size="14" font-weight="400" fill="#a1a1a6">Dua bagian modular: akuisisi data menulis ke Cloud Firestore, pengambilan data membacanya untuk web dashboard</text>
+
+  <!-- Panel A -->
+  <rect x="24" y="112" width="1232" height="304" rx="14" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+  <text x="640" y="146" text-anchor="middle" class="sans" font-size="15" font-weight="500" fill="#ededed">
+    <tspan class="mono" font-size="14" font-weight="500" fill="#85858b">A</tspan>
+    <tspan dx="12">Akuisisi data — sensor sampai database</tspan>
+  </text>
+  <text x="1232" y="146" text-anchor="end" class="sans" font-size="12" font-weight="400" fill="#85858b">menulis ke Firestore</text>
+
+  <!-- Node 01: Sensor meter listrik -->
+  <rect x="48" y="168" width="184" height="96" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="192" class="mono" font-size="12" font-weight="400" fill="#85858b">01</text>
+  <text x="64" y="216" class="sans" font-size="14" font-weight="500" fill="#ededed">Sensor meter listrik</text>
+  <text x="64" y="238" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">V · A · kW · kWh · PF</text>
+
+  <!-- Node 02: ESP32 -->
+  <rect x="48" y="296" width="184" height="96" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="320" class="mono" font-size="12" font-weight="400" fill="#85858b">02</text>
+  <text x="64" y="344" class="sans" font-size="14" font-weight="500" fill="#ededed">ESP32</text>
+  <text x="64" y="364" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Modbus TCP client</text>
+
+  <!-- Node 03: Siemens S7-1500 -->
+  <rect x="304" y="168" width="184" height="224" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="320" y="192" class="mono" font-size="12" font-weight="400" fill="#85858b">03</text>
+  <text x="320" y="216" class="sans" font-size="14" font-weight="500" fill="#ededed">Siemens S7-1500</text>
+  <text x="320" y="236" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">CPU 1518-4</text>
+  <!-- PLC line drawing -->
+  <rect x="336" y="252" width="120" height="88" rx="6" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <rect x="348" y="264" width="36" height="24" rx="2" fill="#0b0b0c"/>
+  <rect x="354" y="272" width="24" height="2" fill="#60a5fa"/>
+  <rect x="354" y="278" width="16" height="2" fill="#71717a"/>
+  <line x1="400" y1="264" x2="400" y2="328" stroke="#3f3f46" stroke-width="1.5"/>
+  <line x1="416" y1="264" x2="416" y2="328" stroke="#3f3f46" stroke-width="1.5"/>
+  <line x1="432" y1="264" x2="432" y2="328" stroke="#3f3f46" stroke-width="1.5"/>
+  <line x1="448" y1="264" x2="448" y2="328" stroke="#3f3f46" stroke-width="1.5"/>
+  <text x="320" y="372" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Modbus TCP server</text>
+
+  <!-- HMI lokal (parallel, no step number) -->
+  <rect x="560" y="168" width="192" height="96" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="576" y="192" class="sans" font-size="14" font-weight="500" fill="#ededed">HMI lokal</text>
+  <text x="576" y="208" class="sans" font-size="11" font-weight="400" fill="#85858b">SIMATIC HMI</text>
+  <text x="736" y="192" text-anchor="end" class="mono" font-size="11" font-weight="400" fill="#85858b">paralel</text>
+  <rect x="576" y="218" width="160" height="36" rx="4" fill="#0b0b0c" stroke="#3f3f46" stroke-width="1"/>
+  <text x="586" y="233" class="mono" font-size="11" font-weight="400" fill="#ededed">229,8 V</text>
+  <text x="664" y="233" class="mono" font-size="11" font-weight="400" fill="#ededed">4,62 A</text>
+  <text x="586" y="248" class="mono" font-size="11" font-weight="400" fill="#ededed">1,04 kW</text>
+  <text x="664" y="248" class="mono" font-size="11" font-weight="400" fill="#ededed">PF 0,98</text>
+
+  <!-- Node 04: Python Bridge -->
+  <rect x="560" y="296" width="192" height="96" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="576" y="320" class="mono" font-size="12" font-weight="400" fill="#85858b">04</text>
+  <text x="576" y="344" class="sans" font-size="14" font-weight="500" fill="#ededed">Python Bridge</text>
+  <text x="576" y="364" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Modbus TCP client</text>
+
+  <!-- Node 05: API Gateway -->
+  <rect x="824" y="168" width="160" height="224" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="840" y="192" class="mono" font-size="12" font-weight="400" fill="#85858b">05</text>
+  <text x="840" y="216" class="sans" font-size="14" font-weight="500" fill="#ededed">API Gateway</text>
+  <text x="840" y="236" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">REST · tulis</text>
+  <!-- Server rack icon -->
+  <rect x="856" y="252" width="96" height="16" rx="3" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <circle cx="868" cy="260" r="2" fill="#71717a"/>
+  <rect x="856" y="276" width="96" height="16" rx="3" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <circle cx="868" cy="284" r="2" fill="#71717a"/>
+  <rect x="856" y="300" width="96" height="16" rx="3" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <circle cx="868" cy="308" r="2" fill="#71717a"/>
+  <text x="840" y="336" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Terima data</text>
+  <text x="840" y="354" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Proses data</text>
+  <text x="840" y="372" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Simpan ke database</text>
+
+  <!-- Node 06: Cloud Firestore -->
+  <rect x="1056" y="168" width="176" height="224" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="1072" y="192" class="mono" font-size="12" font-weight="400" fill="#85858b">06</text>
+  <text x="1072" y="216" class="sans" font-size="14" font-weight="500" fill="#ededed">Cloud Firestore</text>
+  <text x="1072" y="236" class="mono" font-size="11" font-weight="400" fill="#85858b">iot-matkul-telemetri</text>
+  <!-- Cylinder icon -->
+  <path d="M1104,260 V304 A40,10 0 0,0 1184,304 V260 Z" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <ellipse cx="1144" cy="260" rx="40" ry="10" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <path d="M1104,282 A40,10 0 0,0 1184,282" fill="none" stroke="#3f3f46" stroke-width="1"/>
+  <text x="1072" y="336" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Pembacaan terbaru</text>
+  <text x="1072" y="354" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Agregat per jam</text>
+  <text x="1072" y="372" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Agregat harian</text>
+
+  <!-- Panel A Connectors -->
+  <line x1="140" y1="264" x2="140" y2="294" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+
+  <line x1="232" y1="344" x2="302" y2="344" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="268" y="318" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">Modbus</text>
+  <text x="268" y="332" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">TCP</text>
+
+  <line x1="490" y1="216" x2="558" y2="216" stroke="#71717a" stroke-width="1.5" stroke-dasharray="4 4" marker-start="url(#arrow-muted)" marker-end="url(#arrow-muted)"/>
+  <text x="524" y="206" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">PROFINET</text>
+  <text x="524" y="232" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#85858b">paralel</text>
+
+  <line x1="488" y1="344" x2="558" y2="344" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="524" y="318" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">Modbus</text>
+  <text x="524" y="332" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">TCP</text>
+
+  <line x1="752" y1="344" x2="822" y2="344" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="788" y="318" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">HTTP</text>
+  <text x="788" y="332" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">POST</text>
+
+  <line x1="984" y1="344" x2="1054" y2="344" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="1020" y="332" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">tulis</text>
+
+  <!-- Panel B (drawn before A->B bridge line so the line crosses cleanly over the gap or top edge) -->
+  <rect x="24" y="464" width="1232" height="296" rx="14" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+  <text x="640" y="498" text-anchor="middle" class="sans" font-size="15" font-weight="500" fill="#ededed">
+    <tspan class="mono" font-size="14" font-weight="500" fill="#85858b">B</tspan>
+    <tspan dx="12">Pengambilan data — database sampai web dashboard</tspan>
+  </text>
+  <text x="1232" y="498" text-anchor="end" class="sans" font-size="12" font-weight="400" fill="#85858b">membaca Firestore, read-only</text>
+
+  <!-- A -> B Connector and Pill -->
+  <path d="M1144,392 V440 H128 V518" fill="none" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <rect x="542" y="428" width="196" height="24" rx="12" fill="#141415" stroke="#2e2e32" stroke-width="1"/>
+  <text x="640" y="444" text-anchor="middle" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Data tersimpan di Firestore</text>
+
+  <!-- Node: Cloud Firestore (source in B, no number) -->
+  <rect x="48" y="520" width="160" height="216" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="548" class="sans" font-size="14" font-weight="500" fill="#ededed">Cloud Firestore</text>
+  <text x="64" y="568" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">sumber data</text>
+  <path d="M88,596 V640 A40,10 0 0,0 168,640 V596 Z" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <ellipse cx="128" cy="596" rx="40" ry="10" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <path d="M88,618 A40,10 0 0,0 168,618" fill="none" stroke="#3f3f46" stroke-width="1"/>
+  <text x="64" y="672" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">pantau_daya_meta</text>
+  <text x="64" y="690" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">pantau_daya_hourly</text>
+  <text x="64" y="708" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">pantau_daya_daily</text>
+
+  <!-- Node 07: rest-api-server -->
+  <rect x="280" y="520" width="176" height="216" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="296" y="544" class="mono" font-size="12" font-weight="400" fill="#85858b">07</text>
+  <text x="296" y="568" class="sans" font-size="14" font-weight="500" fill="#ededed">rest-api-server</text>
+  <text x="296" y="588" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">API Gateway <tspan class="mono" font-size="11" fill="#85858b">:8000</tspan></text>
+  <!-- Server rack icon -->
+  <rect x="312" y="604" width="112" height="14" rx="3" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <circle cx="324" cy="611" r="2" fill="#71717a"/>
+  <rect x="312" y="624" width="112" height="14" rx="3" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <circle cx="324" cy="631" r="2" fill="#71717a"/>
+  <rect x="312" y="644" width="112" height="14" rx="3" fill="#26262a" stroke="#3f3f46" stroke-width="1"/>
+  <circle cx="324" cy="651" r="2" fill="#71717a"/>
+  <text x="296" y="684" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">GET /api/latest</text>
+  <text x="296" y="702" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">GET /api/dashboard</text>
+  <text x="296" y="720" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">GET /api/history</text>
+
+  <!-- Node 08: websocket-server -->
+  <rect x="528" y="520" width="192" height="216" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="544" y="544" class="mono" font-size="12" font-weight="400" fill="#85858b">08</text>
+  <text x="544" y="568" class="sans" font-size="14" font-weight="500" fill="#ededed">websocket-server</text>
+  <text x="544" y="588" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Python Web Bridge <tspan class="mono" font-size="11" fill="#85858b">:8001</tspan></text>
+  <!-- Broadcast glyph centered at (624, 636) -->
+  <circle cx="624" cy="636" r="4" fill="#a1a1a6"/>
+  <path d="M612,626 A14,14 0 0,0 612,646" fill="none" stroke="#71717a" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M636,626 A14,14 0 0,1 636,646" fill="none" stroke="#71717a" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M604,618 A24,24 0 0,0 604,654" fill="none" stroke="#71717a" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M644,618 A24,24 0 0,1 644,654" fill="none" stroke="#71717a" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="544" y="684" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">GET /api/dashboard</text>
+  <text x="544" y="702" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">GET /api/history</text>
+  <text x="544" y="720" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">WS /ws/live</text>
+
+  <!-- Node 09: Web Dashboard -->
+  <rect x="792" y="520" width="224" height="216" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="808" y="544" class="mono" font-size="12" font-weight="400" fill="#85858b">09</text>
+  <text x="808" y="568" class="sans" font-size="14" font-weight="500" fill="#ededed">Web Dashboard</text>
+  <text x="808" y="588" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Firebase Hosting</text>
+  <!-- Mini dashboard preview card -->
+  <rect x="808" y="600" width="192" height="84" rx="6" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+  <circle cx="820" cy="614" r="3" fill="#22c55e"/>
+  <text x="828" y="618" class="sans" font-size="11" font-weight="400" fill="#a1a1a6">Aktif</text>
+  <text x="988" y="618" text-anchor="end" class="mono" font-size="12" font-weight="500" fill="#ededed">1,04 kW</text>
+  <line x1="818" y1="632" x2="990" y2="632" stroke="#27272a" stroke-width="1"/>
+  <line x1="818" y1="652" x2="990" y2="652" stroke="#27272a" stroke-width="1"/>
+  <line x1="818" y1="672" x2="990" y2="672" stroke="#27272a" stroke-width="1"/>
+  <!-- 12 bars -->
+  <rect x="822" y="656" width="8" height="16" rx="1" fill="#3f3f46"/>
+  <rect x="836" y="660" width="8" height="12" rx="1" fill="#3f3f46"/>
+  <rect x="850" y="662" width="8" height="10" rx="1" fill="#3f3f46"/>
+  <rect x="864" y="658" width="8" height="14" rx="1" fill="#3f3f46"/>
+  <rect x="878" y="650" width="8" height="22" rx="1" fill="#3f3f46"/>
+  <rect x="892" y="642" width="8" height="30" rx="1" fill="#3f3f46"/>
+  <rect x="906" y="636" width="8" height="36" rx="1" fill="#3f3f46"/>
+  <rect x="920" y="640" width="8" height="32" rx="1" fill="#3f3f46"/>
+  <rect x="934" y="646" width="8" height="26" rx="1" fill="#3f3f46"/>
+  <rect x="948" y="638" width="8" height="34" rx="1" fill="#3f3f46"/>
+  <rect x="962" y="630" width="8" height="42" rx="1" fill="#3f3f46"/>
+  <rect x="976" y="646" width="8" height="26" rx="1" fill="#3f3f46"/>
+  <!-- Accent trend line -->
+  <polyline points="826,650 840,654 854,656 868,652 882,644 896,636 910,630 924,634 938,640 952,632 966,626 980,640" fill="none" stroke="#60a5fa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="980" cy="640" r="3" fill="#60a5fa"/>
+  <text x="808" y="704" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Grafik 24 jam · 7 hari · 30 hari</text>
+  <text x="808" y="722" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Aktif bila data &#8804; 30 detik</text>
+
+  <!-- Node: Pengguna (no step number) -->
+  <rect x="1088" y="520" width="144" height="216" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="1104" y="568" class="sans" font-size="14" font-weight="500" fill="#ededed">Pengguna</text>
+  <text x="1104" y="588" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">akses via browser</text>
+  <!-- Person glyph -->
+  <circle cx="1160" cy="620" r="12" fill="none" stroke="#a1a1a6" stroke-width="1.5"/>
+  <path d="M1136,660 A24,20 0 0,1 1184,660" fill="none" stroke="#a1a1a6" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="1104" y="704" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Desktop dan ponsel</text>
+
+  <!-- Panel B Connectors -->
+  <line x1="208" y1="628" x2="278" y2="628" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="244" y="602" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">query</text>
+  <text x="244" y="616" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">read-only</text>
+
+  <line x1="456" y1="628" x2="526" y2="628" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="492" y="602" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">HTTP</text>
+  <text x="492" y="616" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">GET</text>
+
+  <line x1="720" y1="628" x2="790" y2="628" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="756" y="616" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">HTTP + WS</text>
+  <text x="756" y="646" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#85858b">Cloudflare</text>
+  <text x="756" y="660" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#85858b">Tunnel</text>
+
+  <line x1="1016" y1="628" x2="1086" y2="628" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="1052" y="616" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#a1a1a6">HTTPS</text>
+
+  <!-- Footer -->
+  <text x="48" y="788" class="sans" font-size="12" font-weight="400" fill="#85858b">Nomor 01–09 mengikuti urutan aliran data · Web Dashboard tidak pernah membaca Firestore secara langsung</text>
+  <!-- Legend -->
+  <line x1="944" y1="784" x2="968" y2="784" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="976" y="788" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Alur data</text>
+  <line x1="1044" y1="784" x2="1068" y2="784" stroke="#71717a" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <text x="1076" y="788" class="sans" font-size="12" font-weight="400" fill="#a1a1a6">Jalur paralel (HMI lokal)</text>
+</svg>

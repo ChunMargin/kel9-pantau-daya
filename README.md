@@ -7,25 +7,35 @@ Dashboard monitoring konsumsi energi listrik satu fasa berbasis **React, TypeScr
 
 Status perangkat pada dashboard tampil **Aktif** apabila `timestamp` pengukuran terakhir berada dalam **30 detik** terakhir (zona waktu `Asia/Jakarta` / WIB); apabila tidak ada pembaruan melewati batas tersebut, status otomatis berubah menjadi **Tidak aktif**.
 
+### Daftar isi
+
+1. [Arsitektur Sistem End-to-End (Modular Non-Monolit)](#1-arsitektur-sistem-end-to-end-modular-non-monolit)
+2. [Prasyarat](#2-prasyarat)
+3. [Skenario Menjalankan Sistem](#3-skenario-menjalankan-sistem)
+4. [Build Produksi, Firebase Hosting, dan Cloudflare Tunnel](#4-build-produksi-firebase-hosting-dan-cloudflare-tunnel)
+5. [Struktur Direktori Repository](#5-struktur-direktori-repository)
+
 ---
 
 ## 1. Arsitektur Sistem End-to-End (Modular Non-Monolit)
 
 Sistem dirancang terpisah secara modular agar **Web Dashboard tidak pernah mengakses Cloud Firestore secara langsung** dan setiap lapisan memiliki tanggung jawab yang jelas:
 
-```text
-[BAGIAN A: Akuisisi Data (PLC / Sensor -> Database)]
-  Sensor -> ESP32 -> PLC Siemens S7-1500 (Modbus TCP) -> Python Bridge -> API Gateway (POST)
-                                                                                 │
-                                                                                 ▼
-                                                                    [Cloud Firestore]
-                                                                    (iot-matkul-telemetri)
-                                                                                 │
-                                                                                 ▼
-[BAGIAN B: Pengambilan Data (Database -> Web Dashboard)]
-  [rest-api-server (:8000)]  ──(HTTP GET)──▶  [websocket-server (:8001)]  ──(HTTP + WS /ws/live)──▶  [Web Dashboard]
-     Read-Only Firestore                         Python Web Bridge          (via Cloudflare Tunnel)    (Firebase Hosting)
-```
+<p align="center"><img src="./docs/diagrams/arsitektur-end-to-end.svg" alt="Diagram arsitektur Pantau Daya: Bagian A sensor meter listrik, ESP32, PLC S7-1500 dan HMI, Python Bridge, API Gateway ke Cloud Firestore; Bagian B rest-api-server, websocket-server, Cloudflare Tunnel, Web Dashboard" width="100%"></p>
+
+### Urutan aliran data
+
+| No | Komponen | Peran | Koneksi keluar |
+| :---: | :--- | :--- | :--- |
+| `01` | **Sensor meter listrik** | Mengukur tegangan (`V`), arus (`A`), daya aktif (`kW`), energi (`kWh`), dan faktor daya (`PF`) | Terhubung ke ESP32 |
+| `02` | **ESP32** | Akuisisi sinyal sensor dan bertindak sebagai *Modbus TCP client* | Modbus TCP ke PLC Siemens S7-1500 |
+| `03` | **PLC Siemens S7-1500 (CPU 1518-4)** | *Modbus TCP server* pusat kendali; terhubung paralel ke **HMI lokal (SIMATIC HMI)** via PROFINET | Modbus TCP ke Python Bridge |
+| `04` | **Python Bridge** | Membaca register dari PLC sebagai *Modbus TCP client* | `HTTP POST` ke API Gateway |
+| `05` | **API Gateway (Bagian A)** | Menerima, memproses, dan memvalidasi payload tulis ke database | Menulis ke Cloud Firestore |
+| `06` | **Cloud Firestore** (`iot-matkul-telemetri`) | Menyimpan pembacaan terbaru (`meta`), agregat per jam (`hourly`), dan harian (`daily`) | Dibaca *read-only* oleh `rest-api-server` |
+| `07` | **`rest-api-server`** (`:8000`) | API Gateway *read-only* ke Firestore dilengkapi TTL cache RAM | `HTTP GET` ke `websocket-server` |
+| `08` | **`websocket-server`** (`:8001`) | Python Web Bridge (*single entry point*) untuk HTTP & stream `WS /ws/live` | HTTP + WS via Cloudflare Tunnel ke Web Dashboard |
+| `09` | **Web Dashboard** (Firebase Hosting) | Menampilkan metrik *real-time*, grafik 24 jam / 7 hari / 30 hari, dan status perangkat | `HTTPS` ke browser pengguna |
 
 - **Bagian A (Akuisisi Data):** Mengambil data dari sensor/PLC dan menuliskannya ke Cloud Firestore. Berjalan terpisah dari folder frontend dan `web-backend/`.
 - **Bagian B (`web-backend/`):** Terdiri dari dua layanan Python independen—[`rest-api-server`](./web-backend/rest-api-server/README.md) (`:8000`) sebagai API Gateway *read-only* dan [`websocket-server`](./web-backend/websocket-server/README.md) (`:8001`) sebagai Python Web Bridge. **Keduanya dapat dijalankan di satu komputer maupun di komputer/server yang terpisah.**
@@ -35,7 +45,8 @@ Sistem dirancang terpisah secara modular agar **Web Dashboard tidak pernah menga
 
 | Lapisan | Teknologi |
 | :--- | :--- |
-| **Web Dashboard** | React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons |
+| **Akuisisi Data (Bagian A)** | Sensor meter listrik, ESP32 (Modbus TCP client), Siemens S7-1500 CPU 1518-4 (Modbus TCP server), HMI SIMATIC via PROFINET, Python Bridge, API Gateway (HTTP POST) |
+| **Web Dashboard** | React 19, TypeScript, Vite 6, Recharts, Lucide Icons, CSS custom properties (IBM Plex Sans/Mono) |
 | **Python Web Bridge** | Python 3.10+, FastAPI, Uvicorn, HTTPX, WebSockets |
 | **REST API Gateway (Bagian B)** | Python 3.10+, FastAPI, Uvicorn, Pydantic v2, Firebase Admin SDK |
 | **Database & Hosting** | Google Cloud Firestore (Spark Plan, Production Rules), Firebase Hosting |
@@ -43,7 +54,17 @@ Sistem dirancang terpisah secara modular agar **Web Dashboard tidak pernah menga
 
 ---
 
-## 2. Skenario Menjalankan Sistem
+## 2. Prasyarat
+
+- **Node.js 18+** dan **npm** untuk menjalankan serta mem-build frontend Web Dashboard.
+- **Python 3.10+** untuk menjalankan layanan `web-backend/` maupun simulator di `simulate-data/`.
+- **`serviceAccountKey.json`** dari Firebase Console (`iot-matkul-telemetri`), khusus untuk mode yang membaca/menulis ke Cloud Firestore (Opsi A dan Opsi B). Tidak diperlukan untuk simulator RAM lokal (Opsi C).
+- **Firebase CLI** (`npm install -g firebase-tools`) apabila melakukan deploy Web Dashboard ke Firebase Hosting.
+- **`cloudflared`** apabila mengekspos `websocket-server` ke domain HTTPS pada lingkungan produksi.
+
+---
+
+## 3. Skenario Menjalankan Sistem
 
 Pilih skenario sesuai kebutuhan pengembangan, pengujian, atau deployment:
 
@@ -113,7 +134,7 @@ Buka URL lokal yang dicetak Vite (umumnya `http://localhost:5173`). Jika backend
 
 ---
 
-## 3. Build Produksi, Firebase Hosting, dan Cloudflare Tunnel
+## 4. Build Produksi, Firebase Hosting, dan Cloudflare Tunnel
 
 Pada lingkungan produksi:
 
@@ -133,13 +154,20 @@ Konfigurasi `firebase.json` sudah mengarahkan Firebase Hosting ke folder `dist/`
 
 ---
 
-## 4. Struktur Direktori Repository
+## 5. Struktur Direktori Repository
 
 ```text
 kel9-pantau-daya/
+├── docs/
+│   └── diagrams/
+│       ├── arsitektur-end-to-end.svg               # Diagram arsitektur end-to-end (Bagian A & B)
+│       └── deployment-multi-server.svg             # Diagram deployment terpisah (Server 1 & 2)
+├── public/                                         # Aset statis publik Vite
 ├── src/                                            # Aplikasi Web Dashboard (React + TypeScript + Vite)
 │   ├── App.tsx                                     # Tampilan utama dashboard, kartu metrik, & grafik
 │   ├── api.ts                                      # Klien HTTP & WebSocket (/api/dashboard, /ws/live)
+│   ├── index.css                                   # Palet warna & variabel desain dashboard
+│   ├── main.tsx                                    # Entry point React
 │   └── types.ts                                    # Definisi tipe data TypeScript
 ├── web-backend/                                    # Backend Bagian B (Database -> Web Dashboard)
 │   ├── README.md                                   # Panduan lengkap (single-server & multi-server)
@@ -147,15 +175,23 @@ kel9-pantau-daya/
 │   ├── rest-api-server/                            # Modul 1: REST API Read-Only Firestore (Port 8000)
 │   │   ├── README.md                               # Dokumentasi khusus modul rest-api-server
 │   │   ├── main.py, models.py, storage.py          # Server FastAPI + adapter Firestore + TTL cache
-│   │   ├── requirements.txt, .env.example, run.ps1
+│   │   └── requirements.txt, .env.example, run.ps1
 │   └── websocket-server/                           # Modul 2: Python WebSocket Bridge (Port 8001)
 │       ├── README.md                               # Dokumentasi khusus modul websocket-server
 │       ├── main.py                                 # Server FastAPI proxy HTTP + broadcast WS /ws/live
-│       ├── requirements.txt, .env.example, run.ps1
+│       └── requirements.txt, .env.example, run.ps1
 ├── simulate-data/                                  # Alat bantu simulasi untuk pengujian
 │   ├── generate data & send to firestore/          # Simulator penulis data historis & live ke Firestore
-│   │   └── README.md
+│   │   ├── README.md
+│   │   ├── simulate_firestore.py
+│   │   └── requirements.txt, .env.example, run.ps1
 │   └── restapi+websocket/                          # Simulator REST + WebSocket lokal di memori RAM
+│       ├── api.py
+│       ├── generate_data.py
+│       ├── Dockerfile
+│       └── requirements.txt
+├── index.html                                      # HTML entry point Vite
+├── package.json & vite.config.ts                   # Dependensi & konfigurasi build frontend
 ├── firebase.json & .firebaserc                     # Konfigurasi deploy Firebase Hosting (iot-matkul-telemetri)
 ├── .env.example & .env.production                  # Template & konfigurasi URL API frontend
 └── README.md                                       # Dokumentasi utama proyek

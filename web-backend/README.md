@@ -12,10 +12,10 @@ Folder ini berisi implementasi backend **khusus Bagian B** (*Pengambilan Data �
 
 ```mermaid
 flowchart LR
-    DB[(Cloud Firestore\niot-matkul-telemetri)] -->|Query Read-Only\nFirebase Admin SDK| REST["1. rest-api-server\nPort 8000 (Internal)"]
-    REST -->|HTTP GET\n/api/latest, /dashboard, /history| WS["2. websocket-server\nPort 8001 (Web Bridge)"]
-    WS -->|HTTP + WS /ws/live| CF["Cloudflare Tunnel / LAN"]
-    CF --> WEB["Web Dashboard\n(Firebase Hosting / Browser)"]
+    DB[("Cloud Firestore<br/>iot-matkul-telemetri")] -->|"Query Read-Only<br/>Firebase Admin SDK"| REST["1. rest-api-server<br/>Port 8000 (Internal)"]
+    REST -->|"HTTP GET<br/>/api/latest, /dashboard, /history"| WS["2. websocket-server<br/>Port 8001 (Web Bridge)"]
+    WS -->|"HTTP + WS /ws/live"| CF["Cloudflare Tunnel / LAN"]
+    CF --> WEB["Web Dashboard<br/>(Firebase Hosting / Browser)"]
 ```
 
 | Komponen | Port Default | Tugas Utama | Kebutuhan Kunci Database | Diakses Oleh |
@@ -137,18 +137,7 @@ python main.py
 
 Arsitektur modular ini memungkinkan **`rest-api-server`** dan **`websocket-server`** berjalan di **dua komputer berbeda** — baik dalam satu jaringan lokal (LAN/Wi-Fi) maupun di jaringan yang berjauhan lintas internet.
 
-```text
-┌────────────────────────────────────┐        HTTP GET (:8000)       ┌────────────────────────────────────┐
-│  KOMPUTER / SERVER 1               │ ────────────────────────────▶ │  KOMPUTER / SERVER 2               │
-│  Modul: web-backend/rest-api-server│  http://<IP_SERVER_1>:8000    │  Modul: web-backend/websocket-server│
-│  - Memegang serviceAccountKey.json │                               │  - TIDAK butuh serviceAccountKey   │
-│  - .env: HOST=0.0.0.0, PORT=8000   │                               │  - .env: REST_API_BASE_URL=...     │
-│  - Firewall: izinkan TCP 8000 LAN  │                               │  - cloudflared ──▶ 127.0.0.1:8001  │
-└────────────────────────────────────┘                               └────────────────────────────────────┘
-                 │                                                                    │
-                 ▼                                                                    ▼
-          Cloud Firestore                                               Web Dashboard (Browser / Firebase)
-```
+<p align="center"><img src="../docs/diagrams/deployment-multi-server.svg" alt="Mode multi-server: Server 1 rest-api-server membaca Firestore, Server 2 websocket-server melayani Web Dashboard via Cloudflare Tunnel" width="100%"></p>
 
 ### Ringkasan Konfigurasi Tiap Server
 

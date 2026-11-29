@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="432" viewBox="0 0 1200 432" role="img" aria-labelledby="deploy-title deploy-desc">
+  <title id="deploy-title">Mode multi-server: dua modul di dua komputer</title>
+  <desc id="deploy-desc">Server 1 menjalankan web-backend/rest-api-server dengan serviceAccountKey.json dan membaca Cloud Firestore secara read-only pada port 8000. Server 2 menjalankan web-backend/websocket-server tanpa kunci database, mengambil data dari Server 1 via HTTP GET, dan melayani Web Dashboard melalui Cloudflare Tunnel pada port 8001.</desc>
+  <defs>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#60a5fa"/>
+    </marker>
+    <style>
+      .sans { font-family: 'IBM Plex Sans', 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: 'IBM Plex Mono', Consolas, Menlo, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0.5" y="0.5" width="1199" height="431" rx="16" fill="#141415" stroke="#2e2e32" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="40" y="48" class="sans" font-size="20" font-weight="500" fill="#ededed">Mode multi-server: dua modul di dua komputer</text>
+  <text x="40" y="74" class="sans" font-size="13" font-weight="400" fill="#a1a1a6">rest-api-server memegang kredensial Firestore, websocket-server menjadi satu-satunya pintu ke browser</text>
+
+  <!-- Server 1 Card -->
+  <rect x="40" y="104" width="440" height="200" rx="12" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="132" class="mono" font-size="12" font-weight="400" fill="#85858b">Server 1</text>
+  <text x="64" y="158" class="mono" font-size="15" font-weight="500" fill="#ededed">web-backend/rest-api-server</text>
+  <line x1="64" y1="172" x2="456" y2="172" stroke="#2e2e32" stroke-width="1"/>
+  <text x="64" y="196" class="sans" font-size="13" font-weight="400" fill="#a1a1a6">Memegang <tspan class="mono" font-size="12" fill="#ededed">serviceAccountKey.json</tspan></text>
+  <text x="64" y="220" class="sans" font-size="13" font-weight="400" fill="#a1a1a6"><tspan class="mono" font-size="12" fill="#ededed">.env</tspan>: <tspan class="mono" font-size="12" fill="#ededed">HOST=0.0.0.0</tspan> · <tspan class="mono" font-size="12" fill="#ededed">PORT=8000</tspan></text>
+  <text x="64" y="244" class="sans" font-size="13" font-weight="400" fill="#a1a1a6">Firewall: izinkan <tspan class="mono" font-size="12" fill="#ededed">TCP 8000</tspan> (Private/LAN)</text>
+  <text x="64" y="268" class="sans" font-size="13" font-weight="400" fill="#a1a1a6">Membaca Cloud Firestore (read-only)</text>
+
+  <!-- Server 2 Card -->
+  <rect x="720" y="104" width="440" height="200" rx="12" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+  <text x="744" y="132" class="mono" font-size="12" font-weight="400" fill="#85858b">Server 2</text>
+  <text x="744" y="158" class="mono" font-size="15" font-weight="500" fill="#ededed">web-backend/websocket-server</text>
+  <line x1="744" y1="172" x2="1136" y2="172" stroke="#2e2e32" stroke-width="1"/>
+  <text x="744" y="196" class="sans" font-size="13" font-weight="400" fill="#a1a1a6">Tidak butuh <tspan class="mono" font-size="12" fill="#ededed">serviceAccountKey.json</tspan></text>
+  <text x="744" y="220" class="sans" font-size="13" font-weight="400" fill="#a1a1a6"><tspan class="mono" font-size="12" fill="#ededed">.env</tspan>: <tspan class="mono" font-size="12" fill="#ededed">REST_API_BASE_URL=http://&lt;IP_SERVER_1&gt;:8000</tspan></text>
+  <text x="744" y="244" class="sans" font-size="13" font-weight="400" fill="#a1a1a6"><tspan class="mono" font-size="12" fill="#ededed">cloudflared</tspan> &#8594; <tspan class="mono" font-size="12" fill="#ededed">127.0.0.1:8001</tspan></text>
+  <text x="744" y="268" class="sans" font-size="13" font-weight="400" fill="#a1a1a6">Melayani <tspan class="mono" font-size="12" fill="#ededed">/api/*</tspan> dan <tspan class="mono" font-size="12" fill="#ededed">WS /ws/live</tspan></text>
+
+  <!-- Connector Server 1 -> Server 2 -->
+  <line x1="480" y1="204" x2="718" y2="204" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="599" y="190" text-anchor="middle" class="mono" font-size="12" font-weight="500" fill="#a1a1a6">HTTP GET</text>
+  <text x="599" y="224" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#85858b">http://&lt;IP_SERVER_1&gt;:8000</text>
+
+  <!-- Cloud Firestore node -->
+  <rect x="140" y="352" width="240" height="56" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="260" y="376" text-anchor="middle" class="sans" font-size="14" font-weight="500" fill="#ededed">Cloud Firestore</text>
+  <text x="260" y="394" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#85858b">iot-matkul-telemetri</text>
+  <line x1="260" y1="350" x2="260" y2="306" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="276" y="332" class="mono" font-size="11" font-weight="400" fill="#85858b">query read-only</text>
+
+  <!-- Web Dashboard node -->
+  <rect x="840" y="352" width="200" height="56" rx="10" fill="#202022" stroke="#2e2e32" stroke-width="1"/>
+  <text x="940" y="376" text-anchor="middle" class="sans" font-size="14" font-weight="500" fill="#ededed">Web Dashboard</text>
+  <text x="940" y="394" text-anchor="middle" class="mono" font-size="11" font-weight="400" fill="#85858b">browser · Firebase Hosting</text>
+  <line x1="940" y1="304" x2="940" y2="350" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+  <text x="956" y="332" class="mono" font-size="11" font-weight="400" fill="#85858b">HTTPS + WS via Cloudflare Tunnel</text>
+</svg>
