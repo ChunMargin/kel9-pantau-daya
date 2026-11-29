@@ -4,6 +4,8 @@ const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000"
 ).replace(/\/$/, "");
 
+const WS_URL = (import.meta.env.VITE_WS_URL ?? "").trim();
+
 async function requestJson<T>(url: string): Promise<T> {
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) {
@@ -26,6 +28,19 @@ export function fetchHistory(period: HistoryPeriod): Promise<{
 }
 
 export function liveSocketUrl(): string {
+  if (WS_URL) {
+    const url = new URL(WS_URL);
+    if (url.protocol === "https:") {
+      url.protocol = "wss:";
+    } else if (url.protocol === "http:") {
+      url.protocol = "ws:";
+    }
+    if (url.pathname === "" || url.pathname === "/") {
+      url.pathname = "/ws/live";
+    }
+    return url.toString();
+  }
+
   const url = new URL(API_BASE_URL);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/ws/live";

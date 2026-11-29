@@ -18,14 +18,14 @@ export interface EnergyPoint {
 
 export interface DashboardPayload {
   generated_at: string;
-  latest: Measurement;
+  latest: Measurement | null;
   summary: {
     today_kwh: number;
     month_kwh: number;
     peak_hour: {
       label: string;
       consumption_kwh: number;
-    };
+    } | null;
   };
   series: Record<HistoryPeriod, EnergyPoint[]>;
 }

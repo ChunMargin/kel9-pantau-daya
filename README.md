@@ -78,6 +78,9 @@ Hosting hanya menyajikan frontend statis. Untuk menerima data realtime setelah d
 ## Struktur utama
 
 - `src/` — aplikasi dashboard React dan klien REST/WebSocket.
+- `web-backend/rest-api-server/` — REST API Server terpisah (FastAPI + Cloud Firestore, berbasis `.venv`) untuk produksi.
+- `web-backend/websocket-server/` — Python WebSocket Bridge terpisah yang mengambil data dari REST API Server lalu mengirimnya secara real-time ke Web Dashboard.
+- `web-backend/README.md` — panduan lengkap instalasi `.venv`, Firestore, dan Cloudflare Tunnel untuk kedua server backend.
 - `simulate-data/generate_data.py` — membentuk data sintetis yang digunakan API simulator.
 - `simulate-data/api.py` — API REST dan WebSocket lokal untuk data simulasi realtime.
 - `simulate-data/Dockerfile` — image service simulator untuk deploy terpisah.
