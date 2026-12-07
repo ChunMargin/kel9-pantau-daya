@@ -13,8 +13,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
 LOCAL_TZ = timezone(timedelta(hours=7), "WIB")
 WEEKDAY_LABELS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
 MONTH_LABELS = (
@@ -257,14 +255,16 @@ def _resolve_credential_source(cli_credentials: str | None) -> tuple[str, Any]:
     if local_key.is_file():
         return f"file lokal ({local_key})", str(local_key)
 
-    backend_key = BASE_DIR.parents[1] / "web-backend" / "rest-api-server" / "serviceAccountKey.json"
-    if backend_key.is_file():
-        return f"web-backend fallback ({backend_key})", str(backend_key)
+    for folder_name in ("rest-api-server get-show", "rest-api-server"):
+        backend_key = BASE_DIR.parents[1] / "web-backend" / folder_name / "serviceAccountKey.json"
+        if backend_key.is_file():
+            return f"web-backend fallback ({backend_key})", str(backend_key)
 
+    default_backend_key = BASE_DIR.parents[1] / "web-backend" / "rest-api-server get-show" / "serviceAccountKey.json"
     raise RuntimeError(
         "File kunci Firebase 'serviceAccountKey.json' tidak ditemukan. "
         f"Salin kunci Service Account dari Firebase Console ke '{local_key}' "
-        f"atau pastikan '{backend_key}' tersedia, atau atur --credentials / GOOGLE_APPLICATION_CREDENTIALS."
+        f"atau pastikan '{default_backend_key}' tersedia, atau atur --credentials / GOOGLE_APPLICATION_CREDENTIALS."
     )
 
 
@@ -667,8 +667,19 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _load_env_file(env_path: Path) -> None:
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
 def main() -> None:
-    load_dotenv(BASE_DIR / ".env")
+    _load_env_file(BASE_DIR / ".env")
     args = parse_args()
 
     interval = max(1.0, float(args.interval))

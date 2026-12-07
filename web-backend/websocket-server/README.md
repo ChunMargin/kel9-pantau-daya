@@ -1,103 +1,42 @@
 # WebSocket Bridge Server (`web-backend/websocket-server`)
 
-Modul ini merupakan **Python Web Bridge**, yaitu satu-satunya pintu masuk (*single entry point*) bagi **Web Dashboard** untuk mengambil data HTTP maupun aliran pembaruan *real-time* melalui WebSocket.
+Modul ini merupakan **Python Web Bridge** tanpa web framework (hanya menggunakan modul bawaan Python + library protokol `websockets`) yang terbagi menjadi dua file:
+- **`server_websocket.py`** — Server WebSocket & HTTP ringan pada port `8001` yang melayani `WS /ws/live` serta meneruskan `HTTP GET` ke Web Dashboard.
+- **`fetch_api.py`** — Modul fungsi pengambilan data JSON (`urllib.request` bawaan Python) yang meminta data ke `server_api_GET.py` (port `8000`).
 
 ---
 
 ## 1. Peran & Keunggulan Modular
 
-- **Jembatan HTTP & WebSocket:** Mengambil data dari `rest-api-server` (port `8000`) melalui permintaan `HTTP GET`, meneruskan `/api/dashboard` dan `/api/history` ke browser, serta mendorong data pembacaan terbaru secara berkala lewat `WS /ws/live`.
-- **Zero Database Credentials:** Modul ini **sama sekali tidak mengimpor SDK database** dan **tidak membutuhkan `serviceAccountKey.json`**. Oleh karena itu, modul ini aman ditempatkan di server terpisah (misalnya server yang terhubung ke internet / Cloudflare Tunnel) sementara server database berada di mesin internal terpisah.
+- **Tanpa Web Framework:** Tidak menggunakan FastAPI, Flask, Uvicorn, maupun Pydantic. Permintaan HTTP (`GET` & `OPTIONS`) menggunakan `urllib.request` standar dan handler `process_request` bawaan `websockets`.
+- **Zero Database Credentials:** Modul ini **sama sekali tidak mengimpor SDK database** dan **tidak membutuhkan `serviceAccountKey.json`**.
 - **Hemat Kuota Firestore saat *Idle*:**
-  - Ketika ada browser yang membuka dashboard (`active_connections > 0`), bridge memanggil `GET /api/latest` sesuai `POLL_INTERVAL_SECONDS` (default `2` detik) lalu menyiarkannya ke semua klien WebSocket.
+  - Ketika ada browser yang membuka dashboard (`active_connections > 0`), `server_websocket.py` memanggil `fetch_api.get_latest_data()` setiap `POLL_INTERVAL_SECONDS` (default `2` detik) lalu menyiarkannya ke semua klien WebSocket.
   - Ketika tidak ada browser yang terhubung (`active_connections == 0`), bridge hanya memeriksa `GET /api/health` setiap `10` detik (**0 bacaan Firestore**).
 
 ---
 
-## 2. Daftar Endpoint
+## 2. Daftar Endpoint (`server_websocket.py`)
 
-| Method / Protokol & Path | Sumber | Keterangan |
+| Method / Protokol & Path | Sumber (`fetch_api.py`) | Keterangan |
 | :--- | :--- | :--- |
-| `GET /api/health` (atau `/health`) | Status internal + `rest-api-server` | Menampilkan `rest_api_url`, `rest_api_reachable` (`true`/`false`), dan jumlah `connected_clients`. |
-| `GET /api/dashboard` | `GET {REST_API_BASE_URL}/api/dashboard` | Meneruskan payload lengkap dashboard ke Web App (`502` jika `rest-api-server` mati/tidak terjangkau). |
-| `GET /api/history?period=day\|week\|month` | `GET {REST_API_BASE_URL}/api/history` | Meneruskan seri data historis sesuai periode. |
-| `WS /ws/live` | Polling `GET {REST_API_BASE_URL}/api/latest` | Mengirim objek `Measurement` terbaru secara *real-time* ke browser. |
+| `GET /api/health` (atau `/health`) | `check_rest_api_health()` | Menampilkan `rest_api_url`, `rest_api_reachable`, dan `connected_clients`. |
+| `GET /datasensor` | `get_datasensor()` | Meneruskan data `/datasensor` dari `server_api_GET.py`. |
+| `GET /api/dashboard` | `get_dashboard_data()` | Meneruskan payload lengkap dashboard ke Web App (`502` jika `server_api_GET.py` mati). |
+| `GET /api/history?period=day\|week\|month` | `get_history_data(period)` | Meneruskan seri data historis sesuai periode. |
+| `WS /ws/live` | `get_latest_data()` | Mengirim data pengukuran terbaru secara *real-time* ke browser. |
 
 ---
 
-## 3. Variabel Lingkungan (`.env`)
+## 3. Cara Menjalankan (Tanpa `.venv` — Langsung dari VS Code / Terminal)
 
-Salin `.env.example` menjadi `.env` (atau jalankan `run.ps1` untuk membuatnya otomatis):
+Pastikan library `websockets` sudah terpasang di Python Global sekali saja:
+```powershell
+pip install -r requirements.txt
+```
 
-| Variabel | Default | Keterangan |
-| :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | Pertahankan `127.0.0.1` jika diakses lokal atau lewat `cloudflared` di mesin yang sama; ubah ke `0.0.0.0` jika diakses langsung dari komputer lain via LAN/VPN. |
-| `PORT` | `8001` | Port TCP WebSocket Bridge. |
-| `REST_API_BASE_URL` | `http://127.0.0.1:8000` | Alamat `rest-api-server`. Ubah menjadi `http://<IP_SERVER_REST>:8000` jika berjalan di server terpisah. |
-| `POLL_INTERVAL_SECONDS` | `2` | Interval pengambilan `GET /api/latest` saat ada klien WebSocket aktif (detik, minimum `0.2`). |
-| `ALLOWED_ORIGINS` | `http://localhost:5173,...` | Daftar URL origin Web Dashboard yang diizinkan (tambahkan URL Firebase Hosting pada mode produksi). |
-
----
-
-## 4. Cara Menjalankan
-
-> **Catatan:** Jangan menyalin folder `.venv` antar komputer. Buat `.venv` baru di komputer yang menjalankan modul ini. Modul ini tidak memerlukan `serviceAccountKey.json`.
-
-### A. Mode Satu Komputer (`REST_API_BASE_URL=http://127.0.0.1:8000`)
-
-Pastikan `rest-api-server` sudah aktif di `127.0.0.1:8000`.
-
-**Otomatis (Windows PowerShell):**
+Pastikan `server_api_GET.py` di folder `rest-api-server get-show` sudah aktif pada port `8000`, lalu buka file `server_websocket.py` di VS Code dan klik tombol **▷ Run Python File**, atau jalankan dari terminal:
 ```powershell
 cd web-backend\websocket-server
-powershell -ExecutionPolicy Bypass -File .\run.ps1
+python server_websocket.py
 ```
-
-**Manual (Windows / Linux / macOS):**
-```bash
-cd web-backend/websocket-server
-python -m venv .venv
-# Aktifkan .venv -> Windows: .\.venv\Scripts\Activate.ps1 | Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
-# Salin .env -> Windows: copy .env.example .env | Linux/macOS: cp .env.example .env
-python main.py
-```
-
----
-
-### B. Mode Server Terpisah / Mandiri (`rest-api-server` di Komputer Lain)
-
-Digunakan apabila `rest-api-server` berjalan di server terpisah (misalnya IP `192.168.1.10`, port `8000`).
-
-1. Pastikan dari terminal server ini, `rest-api-server` sudah bisa dijangkau:
-   ```bash
-   curl http://192.168.1.10:8000/api/health
-   ```
-2. Edit file `.env` pada folder `web-backend/websocket-server`:
-   ```dotenv
-   # Pilih 127.0.0.1 jika Cloudflare Tunnel (cloudflared) berjalan di komputer ini juga.
-   # Ubah ke 0.0.0.0 jika browser/cloudflared mengakses komputer ini dari komputer ke-3 via LAN.
-   HOST=127.0.0.1
-   PORT=8001
-
-   REST_API_BASE_URL=http://192.168.1.10:8000
-   POLL_INTERVAL_SECONDS=2
-
-   # Tambahkan domain Firebase Hosting & localhost tanpa '/' di akhir
-   ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://iot-matkul-telemetri.web.app,https://iot-matkul-telemetri.firebaseapp.com
-   ```
-   *(Apabila memilih `HOST=0.0.0.0` agar diakses komputer lain di LAN, buka juga port TCP `8001` pada firewall mesin ini).*
-3. Jalankan server menggunakan `run.ps1` atau `python main.py`.
-4. Verifikasi status bridge dengan membuka `http://127.0.0.1:8001/api/health`. Pastikan respon menampilkan:
-   ```json
-   {
-     "status": "ok",
-     "service": "pantau-daya-websocket-bridge",
-     "rest_api_url": "http://192.168.1.10:8000",
-     "rest_api_reachable": true,
-     "connected_clients": 0
-   }
-   ```
-   Jika `"rest_api_reachable"` bernilai `false`, periksa apakah `rest-api-server` sudah berjalan dengan `HOST=0.0.0.0` dan port `8000` tidak diblokir firewall Server 1.
-
-> Untuk panduan arsitektur multi-server lengkap dan pengaturan Cloudflare Tunnel, lihat [web-backend/README.md](../README.md).

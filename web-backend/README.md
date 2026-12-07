@@ -1,10 +1,10 @@
 # Web Backend — Pantau Daya (Bagian B: Database sampai Web Dashboard)
 
-Folder ini berisi implementasi backend **khusus Bagian B** (*Pengambilan Data – Database sampai Web Dashboard*) yang dipisah menjadi **dua layanan Python independen** (`rest-api-server` dan `websocket-server`). Karena komunikasinya murni menggunakan protokol HTTP (`REST`) dan tidak ada ketergantungan direktori kode antar-keduanya, **kedua modul ini dapat dijalankan di satu komputer maupun di server/komputer yang berbeda**.
+Folder ini berisi implementasi backend **khusus Bagian B** (*Pengambilan Data – Database sampai Web Dashboard*) tanpa web framework yang dipisah menjadi **dua layanan Python independen** (`rest-api-server get-show` dan `websocket-server`). Karena komunikasinya murni menggunakan protokol HTTP (`REST`) dan tidak ada ketergantungan direktori kode antar-keduanya, **kedua modul ini dapat dijalankan di satu komputer maupun di server/komputer yang berbeda**.
 
 > Dokumentasi spesifik per modul:
-> - [rest-api-server/README.md](./rest-api-server/README.md) — API Gateway *Read-Only* ke Cloud Firestore (Port `8000`)
-> - [websocket-server/README.md](./websocket-server/README.md) — Python WebSocket & HTTP Bridge ke Web Dashboard (Port `8001`)
+> - [rest-api-server get-show/README.md](./rest-api-server%20get-show/README.md) — REST API GET (`http.server` + `show.py`) *Read-Only* ke Cloud Firestore (Port `8000`)
+> - [websocket-server/README.md](./websocket-server/README.md) — Python WebSocket & HTTP Bridge (`server_websocket.py` + `fetch_api.py`) ke Web Dashboard (Port `8001`)
 
 ---
 
@@ -35,12 +35,12 @@ flowchart LR
 
 ## 2. Daftar Endpoint Tiap Modul
 
-### A. `rest-api-server` (Port `8000` — Read-Only)
+### A. `rest-api-server get-show` (Port `8000` — Read-Only `http.server`)
+- `GET /datasensor` — Data pembacaan terbaru dalam format `{"data": [...], "status": "success"}` (dipakai juga oleh log `[AUTO GET]`).
 - `GET /api/health` — Status server (`"mode": "read-only"`, `"storage_backend"`).
 - `GET /api/latest` — Pembacaan terakhir dari dokumen `pantau_daya_meta/current` (cache TTL `2` detik).
 - `GET /api/dashboard` — Payload lengkap dashboard: data terakhir, ringkasan hari/bulan ini, jam puncak, dan seri 24 jam / 7 hari / 30 hari (cache TTL `15` detik).
 - `GET /api/history?period=day|week|month` — Data seri historis berdasarkan periode.
-- `GET /docs` — Dokumentasi interaktif Swagger UI bawaan FastAPI.
 
 ### B. `websocket-server` (Port `8001` — Pintu Tunggal ke Web Dashboard)
 - `GET /api/health` (atau `/health`) — Status bridge, alamat `rest_api_url`, dan status `rest_api_reachable`.
@@ -74,7 +74,7 @@ Dengan `FIRESTORE_COLLECTION_PREFIX=pantau_daya_`, modul `rest-api-server` memba
    }
    ```
 2. Simpan kunci **Service Account** dari Firebase Console (`iot-matkul-telemetri`) sebagai:
-   `web-backend/rest-api-server/serviceAccountKey.json` *(file ini diabaikan oleh `.gitignore`)*.
+   `web-backend/rest-api-server get-show/serviceAccountKey.json` *(file ini diabaikan oleh `.gitignore`)*.
 3. **Penghematan Kuota Baca (50.000 *reads*/hari):**
    - `rest-api-server` menyimpan hasil query di cache RAM (`LATEST_CACHE_TTL_SECONDS=2` dan `HISTORY_CACHE_TTL_SECONDS=15`).
    - `websocket-server` hanya memanggil `GET /api/latest` ketika ada minimal 1 browser terhubung ke `WS /ws/live`. Saat *idle*, bridge hanya mengecek `GET /api/health` (**0 bacaan Firestore**).
@@ -93,9 +93,9 @@ Klik dua kali `web-backend\run-all.bat`. Skrip ini otomatis membuka dua jendela 
 ### Cara Skrip PowerShell — `run.ps1`
 > **Catatan:** Jangan men-*double-click* file `.ps1` di File Explorer karena Windows akan membukanya di Notepad. Jalankan melalui PowerShell:
 
-**Terminal 1 (`rest-api-server` — Port `8000`):**
+**Terminal 1 (`rest-api-server get-show` — Port `8000`):**
 ```powershell
-cd web-backend\rest-api-server
+cd "web-backend\rest-api-server get-show"
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
@@ -107,14 +107,14 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 
 ### Cara Manual dengan `.venv` (Windows / Linux / macOS)
 
-**Terminal 1 (`rest-api-server`):**
+**Terminal 1 (`rest-api-server get-show`):**
 ```bash
-cd web-backend/rest-api-server
+cd "web-backend/rest-api-server get-show"
 python -m venv .venv
 # Windows: .\.venv\Scripts\Activate.ps1  |  Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 # Windows: copy .env.example .env         |  Linux/macOS: cp .env.example .env
-python main.py
+python server_api_GET.py
 ```
 
 **Terminal 2 (`websocket-server`):**
@@ -124,10 +124,10 @@ python -m venv .venv
 # Windows: .\.venv\Scripts\Activate.ps1  |  Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 # Windows: copy .env.example .env         |  Linux/macOS: cp .env.example .env
-python main.py
+python server_websocket.py
 ```
 
-*(Mode uji coba tanpa `serviceAccountKey.json`: ubah `STORAGE_BACKEND=memory` pada `web-backend/rest-api-server/.env`, data akan tampil kosong).*
+*(Mode uji coba tanpa `serviceAccountKey.json`: ubah `STORAGE_BACKEND=memory` pada `web-backend/rest-api-server get-show/.env`, data akan tampil kosong).*
 
 ---
 
@@ -143,7 +143,7 @@ Arsitektur modular ini memungkinkan **`rest-api-server`** dan **`websocket-serve
 
 | Parameter | Komputer / Server 1 (`rest-api-server`) | Komputer / Server 2 (`websocket-server`) |
 | :--- | :--- | :--- |
-| Folder yang dibutuhkan | `web-backend/rest-api-server/` | `web-backend/websocket-server/` |
+| Folder yang dibutuhkan | `web-backend/rest-api-server get-show/` | `web-backend/websocket-server/` |
 | File `serviceAccountKey.json` | **Wajib ada** | **Tidak diperlukan** |
 | `HOST` di `.env` | `0.0.0.0` | `127.0.0.1` *(jika `cloudflared` di Server 2)* atau `0.0.0.0` *(jika diakses komputer lain di LAN)* |
 | `PORT` di `.env` | `8000` | `8001` |
@@ -154,8 +154,8 @@ Arsitektur modular ini memungkinkan **`rest-api-server`** dan **`websocket-serve
 
 ### Tahap A — Setup di Komputer / Server 1 (`rest-api-server`)
 
-1. Siapkan hanya folder **`web-backend/rest-api-server/`** di Komputer 1 (melalui `git clone` repo ini atau menyalin folder `rest-api-server/` **tanpa** `.venv`).
-2. Letakkan **`serviceAccountKey.json`** di dalam `web-backend/rest-api-server/`.
+1. Siapkan hanya folder **`web-backend/rest-api-server get-show/`** di Komputer 1 (melalui `git clone` repo ini atau menyalin folder `rest-api-server get-show/` **tanpa** `.venv`).
+2. Letakkan **`serviceAccountKey.json`** di dalam `web-backend/rest-api-server get-show/`.
 3. Salin `.env.example` menjadi `.env`, lalu ubah `HOST` agar mau menerima permintaan dari Komputer 2:
    ```dotenv
    HOST=0.0.0.0
@@ -183,7 +183,7 @@ Arsitektur modular ini memungkinkan **`rest-api-server`** dan **`websocket-serve
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\run.ps1
    ```
-   Pastikan log menampilkan: `Uvicorn running on http://0.0.0.0:8000`.
+   Pastikan log menampilkan: `Starting server on 0.0.0.0:8000...`.
 
 ---
 

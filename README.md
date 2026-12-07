@@ -38,7 +38,7 @@ Sistem dirancang terpisah secara modular agar **Web Dashboard tidak pernah menga
 | `09` | **Web Dashboard** (Firebase Hosting) | Menampilkan metrik *real-time*, grafik 24 jam / 7 hari / 30 hari, dan status perangkat | `HTTPS` ke browser pengguna |
 
 - **Bagian A (Akuisisi Data):** Mengambil data dari sensor/PLC dan menuliskannya ke Cloud Firestore. Berjalan terpisah dari folder frontend dan `web-backend/`.
-- **Bagian B (`web-backend/`):** Terdiri dari dua layanan Python independen—[`rest-api-server`](./web-backend/rest-api-server/README.md) (`:8000`) sebagai API Gateway *read-only* dan [`websocket-server`](./web-backend/websocket-server/README.md) (`:8001`) sebagai Python Web Bridge. **Keduanya dapat dijalankan di satu komputer maupun di komputer/server yang terpisah.**
+- **Bagian B (`web-backend/`):** Terdiri dari dua layanan Python independen tanpa web framework—[`rest-api-server get-show`](./web-backend/rest-api-server%20get-show/README.md) (`:8000`) sebagai REST API GET (`server_api_GET.py` + `show.py`) dan [`websocket-server`](./web-backend/websocket-server/README.md) (`:8001`) sebagai Python Web Bridge (`server_websocket.py` + `fetch_api.py`). **Keduanya dapat dijalankan di satu komputer maupun di komputer/server yang terpisah.**
 - **Frontend (`src/`):** Aplikasi React + TypeScript yang hanya berkomunikasi melalui satu pintu (`websocket-server` / domain tunnel).
 
 ### Ringkasan Teknologi (*Tech Stack*)
@@ -47,8 +47,8 @@ Sistem dirancang terpisah secara modular agar **Web Dashboard tidak pernah menga
 | :--- | :--- |
 | **Akuisisi Data (Bagian A)** | Sensor meter listrik, ESP32 (Modbus TCP client), Siemens S7-1500 CPU 1518-4 (Modbus TCP server), HMI SIMATIC via PROFINET, Python Bridge, API Gateway (HTTP POST) |
 | **Web Dashboard** | React 19, TypeScript, Vite 6, Recharts, Lucide Icons, CSS custom properties (IBM Plex Sans/Mono) |
-| **Python Web Bridge** | Python 3.10+, FastAPI, Uvicorn, HTTPX, WebSockets |
-| **REST API Gateway (Bagian B)** | Python 3.10+, FastAPI, Uvicorn, Pydantic v2, Firebase Admin SDK |
+| **Python Web Bridge** | Python 3.10+, Standard Library (`urllib.request`, `http`), `websockets` (Tanpa Web Framework) |
+| **REST API Gateway (Bagian B)** | Python 3.10+, Standard Library `http.server` (`BaseHTTPRequestHandler`), Firebase Admin SDK (Tanpa Web Framework) |
 | **Database & Hosting** | Google Cloud Firestore (Spark Plan, Production Rules), Firebase Hosting |
 | **Reverse Tunneling** | Cloudflare Zero Trust Tunnel (`cloudflared`) |
 
@@ -71,7 +71,7 @@ Pilih skenario sesuai kebutuhan pengembangan, pengujian, atau deployment:
 ### Opsi A — Backend Modular Produksi + Cloud Firestore (`web-backend/`)
 
 1. **Mode Satu Komputer (Lokal / Server Tunggal):**
-   - Letakkan `serviceAccountKey.json` di `web-backend/rest-api-server/`.
+   - Letakkan `serviceAccountKey.json` di `web-backend/rest-api-server get-show/`.
    - Jalankan kedua modul backend sekaligus lewat `web-backend\run-all.bat`, atau jalankan satu per satu di 2 terminal dengan `powershell -ExecutionPolicy Bypass -File .\run.ps1` (lihat panduan lengkap di [web-backend/README.md](./web-backend/README.md)).
    - Di root repository, buat `.env.local`:
      ```dotenv
@@ -84,7 +84,7 @@ Pilih skenario sesuai kebutuhan pengembangan, pengujian, atau deployment:
      ```
 
 2. **Mode Multi-Server / Komputer Terpisah (Terdistribusi):**
-   - **Komputer 1** hanya menjalankan **`web-backend/rest-api-server`** (`HOST=0.0.0.0`, `PORT=8000`) dan menyimpan `serviceAccountKey.json`.
+   - **Komputer 1** hanya menjalankan **`web-backend/rest-api-server get-show`** (`HOST=0.0.0.0`, `PORT=8000`) dan menyimpan `serviceAccountKey.json`.
    - **Komputer 2** hanya menjalankan **`web-backend/websocket-server`** (`REST_API_BASE_URL=http://<IP_KOMPUTER_1>:8000`, `PORT=8001`) **tanpa** membutuhkan `serviceAccountKey.json`.
    - Cocok untuk memisahkan server penyimpan kredensial database dari server *edge* / Cloudflare Tunnel, baik dalam satu jaringan LAN maupun lintas internet (via Tailscale/ZeroTier atau tunnel internal).
    - Ikuti panduan lengkap langkah demi langkah (termasuk aturan Firewall & verifikasi) di **[Skenario 2: Menjalankan Tiap Modul di Server Terpisah](./web-backend/README.md#5-skenario-2-menjalankan-tiap-modul-di-server-terpisah)**.
@@ -95,7 +95,7 @@ Pilih skenario sesuai kebutuhan pengembangan, pengujian, atau deployment:
 
 Gunakan opsi ini apabila perangkat keras PLC/ESP32 (Bagian A) belum dinyalakan, tetapi Anda ingin mengisi data *real-time* dan riwayat 35 hari ke Cloud Firestore agar bisa langsung dilihat melalui `web-backend/` dan Web Dashboard.
 
-1. Pastikan `serviceAccountKey.json` sudah tersedia di `web-backend/rest-api-server/` (simulator otomatis mendeteksinya) atau salin ke folder simulator.
+1. Pastikan `serviceAccountKey.json` sudah tersedia di `web-backend/rest-api-server get-show/` (simulator otomatis mendeteksinya) atau salin ke folder simulator.
 2. Jalankan simulator (perhatikan tanda kutip karena nama folder mengandung spasi dan `&`):
    ```powershell
    cd "simulate-data\generate data & send to firestore"
@@ -117,7 +117,7 @@ Gunakan opsi ini untuk pengembangan tampilan UI secara cepat tanpa Cloud Firesto
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1       # Linux/macOS: source .venv/bin/activate
    pip install -r requirements.txt
-   python -m uvicorn api:app --reload --host 127.0.0.1 --port 8000
+   python api.py
    ```
 2. **Terminal 2 — Jalankan web app:**
    Buat `.env.local` di root repository:
@@ -172,13 +172,13 @@ kel9-pantau-daya/
 ├── web-backend/                                    # Backend Bagian B (Database -> Web Dashboard)
 │   ├── README.md                                   # Panduan lengkap (single-server & multi-server)
 │   ├── run-all.bat                                 # Peluncur cepat 2 terminal di Windows
-│   ├── rest-api-server/                            # Modul 1: REST API Read-Only Firestore (Port 8000)
-│   │   ├── README.md                               # Dokumentasi khusus modul rest-api-server
-│   │   ├── main.py, models.py, storage.py          # Server FastAPI + adapter Firestore + TTL cache
+│   ├── rest-api-server get-show/                   # Modul 1: REST API GET Firestore tanpa framework (Port 8000)
+│   │   ├── README.md                               # Dokumentasi khusus modul rest-api-server get-show
+│   │   ├── server_api_GET.py, show.py              # Server http.server bawaan Python + pembaca Firestore
 │   │   └── requirements.txt, .env.example, run.ps1
-│   └── websocket-server/                           # Modul 2: Python WebSocket Bridge (Port 8001)
+│   └── websocket-server/                           # Modul 2: Python WebSocket Bridge tanpa framework (Port 8001)
 │       ├── README.md                               # Dokumentasi khusus modul websocket-server
-│       ├── main.py                                 # Server FastAPI proxy HTTP + broadcast WS /ws/live
+│       ├── server_websocket.py, fetch_api.py       # Server websockets + HTTP GET forwarder
 │       └── requirements.txt, .env.example, run.ps1
 ├── simulate-data/                                  # Alat bantu simulasi untuk pengujian
 │   ├── generate data & send to firestore/          # Simulator penulis data historis & live ke Firestore

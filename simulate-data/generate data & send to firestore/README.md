@@ -1,6 +1,6 @@
 # Simulator Telemetri -> Cloud Firestore (Pengganti Bagian A)
 
-Program Python ini menghasilkan data simulasi meter listrik satu fasa dan mengirimkannya langsung ke **Cloud Firestore** (`pantau_daya_meta`, `pantau_daya_hourly`, dan `pantau_daya_daily`) sesuai skema yang dibaca oleh `web-backend/rest-api-server`.
+Program Python ini menghasilkan data simulasi meter listrik satu fasa dan mengirimkannya langsung ke **Cloud Firestore** (`pantau_daya_meta`, `pantau_daya_hourly`, dan `pantau_daya_daily`) sesuai skema yang dibaca oleh `web-backend/rest-api-server get-show`.
 
 Saat pertama kali dijalankan pada Firestore yang masih kosong (atau jika riwayat kurang dari 24 jam / 7 hari), program otomatis melakukan **seeding** data historis 35 hari dan 48 jam terakhir sehingga grafik 24 jam, 7 hari, 30 hari, ringkasan hari/bulan ini, serta jam puncak di web dashboard langsung terisi.
 
@@ -10,7 +10,7 @@ Saat pertama kali dijalankan pada Firestore yang masih kosong (atau jika riwayat
 
 - Python 3.10 atau lebih baru.
 - File kunci Firebase Admin SDK (`serviceAccountKey.json`).
-  - Program otomatis mencari di `./serviceAccountKey.json`, lalu fallback ke `../../web-backend/rest-api-server/serviceAccountKey.json` jika belum disalin ke folder ini.
+  - Program otomatis mencari di `./serviceAccountKey.json`, lalu fallback ke `../../web-backend/rest-api-server get-show/serviceAccountKey.json` jika belum disalin ke folder ini.
 
 ---
 
