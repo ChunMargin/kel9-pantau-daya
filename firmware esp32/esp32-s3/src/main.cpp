@@ -1,5 +1,6 @@
 #include <WiFi.h>
 #include <ModbusIP_ESP8266.h>
+#include <math.h>
 #include <stdarg.h>
 
 // ================= PENGATURAN =================
@@ -17,8 +18,22 @@ IPAddress subnet(255, 255, 255, 0);
 
 ModbusIP mbClient;
 
-// ================= DATA DUMMY =================
-float VOLT = 220.0, AMPERE = 1.0;
+// ================= DATA DUMMY (/datasensor) =================
+// Skema /datasensor di repo:
+//   reg0 : voltage_v     -> nilai / 10.0   (V, 1 desimal)
+//   reg1 : current_a     -> nilai / 100.0  (A, 2 desimal)
+//   reg2 : power_kw      -> nilai / 1000.0 (kW, 3 desimal; register dalam W)
+//   reg3 : energy_kwh HI -> 16-bit atas dari energi kumulatif dalam Wh
+//   reg4 : energy_kwh LO -> 16-bit bawah; ((reg3 << 16) | reg4) / 1000.0 = kWh (3 desimal)
+//   reg5 : power_factor  -> nilai / 1000.0 (PF, 3 desimal)
+const int WRITE_REG_COUNT = 6;
+
+float VOLTAGE_V = 222.0f;
+float CURRENT_A = 4.60f;
+float POWER_FACTOR = 0.950f;
+float POWER_KW = 0.970f;
+double ENERGY_KWH = 18420.000;   // Mengikuti BASE_METER_KWH pada simulator repo
+unsigned long lastEnergyMs = 0;
 
 float randRange(float a, float b) {
   return a + (b - a) * (esp_random() / 4294967295.0f);
@@ -33,8 +48,19 @@ unsigned long lm1 = 0;
 unsigned long cycleNo = 0;
 bool wasConnected = false;
 
-uint16_t idW0 = 0, idW1 = 0, idR = 0;     // ID transaksi
-int resW0 = -1, resW1 = -1, resR = -1;    // -1 = belum ada balasan, 999 = gagal masuk antrean
+const char* NAMA_WRITE_REG[WRITE_REG_COUNT] = {
+  "WRITE reg0 (voltage_v)",
+  "WRITE reg1 (current_a)",
+  "WRITE reg2 (power_kw)",
+  "WRITE reg3 (energy_kwh HI)",
+  "WRITE reg4 (energy_kwh LO)",
+  "WRITE reg5 (power_factor)"
+};
+
+uint16_t idW[WRITE_REG_COUNT] = {0};
+uint16_t idR = 0;                          // ID transaksi
+int resW[WRITE_REG_COUNT] = {-1, -1, -1, -1, -1, -1};
+int resR = -1;                             // -1 = belum ada balasan, 999 = gagal masuk antrean
 
 unsigned long cntWrOK = 0, cntWrERR = 0, cntRdOK = 0, cntRdERR = 0;
 unsigned long cntConnTry = 0, cntConnOK = 0, cntLost = 0;
@@ -125,15 +151,19 @@ void onWiFiEvent(arduino_event_id_t event, arduino_event_info_t info) {
 bool cbDone(Modbus::ResultCode event, uint16_t trId, void* data) {
   uint8_t c = (uint8_t)event;
   const char* nama = "transaksi lain / telat";
-  if (trId == idW0) {
-    nama = "WRITE reg0 (Volt)";
-    resW0 = c;
-    if (c == 0) cntWrOK++; else cntWrERR++;
-  } else if (trId == idW1) {
-    nama = "WRITE reg1 (Ampere)";
-    resW1 = c;
-    if (c == 0) cntWrOK++; else cntWrERR++;
-  } else if (trId == idR) {
+
+  bool matchedWrite = false;
+  for (int i = 0; i < WRITE_REG_COUNT; i++) {
+    if (trId != 0 && trId == idW[i]) {
+      nama = NAMA_WRITE_REG[i];
+      resW[i] = c;
+      if (c == 0) cntWrOK++; else cntWrERR++;
+      matchedWrite = true;
+      break;
+    }
+  }
+
+  if (!matchedWrite && trId != 0 && trId == idR) {
     nama = "READ reg0..9";
     resR = c;
     if (c == 0) cntRdOK++; else cntRdERR++;
@@ -149,20 +179,29 @@ void tunggu(unsigned long ms) {
   while (millis() - t0 < ms) { mbClient.task(); delay(5); }
 }
 
+bool semuaBalasanMasuk() {
+  for (int i = 0; i < WRITE_REG_COUNT; i++) {
+    if (resW[i] < 0) return false;
+  }
+  return resR >= 0;
+}
+
 // ================= KIRIM + BACA + DIAGNOSA =================
-void kirimDanBaca(uint16_t voltReg, uint16_t ampReg) {
-  resW0 = -1; resW1 = -1; resR = -1;
+void kirimDanBaca(const uint16_t txRegs[WRITE_REG_COUNT]) {
+  for (int i = 0; i < WRITE_REG_COUNT; i++) {
+    idW[i] = 0;
+    resW[i] = -1;
+  }
+  idR = 0;
+  resR = -1;
   const char* ketGagal = " !! GAGAL masuk antrean";
 
-  idW0 = mbClient.writeHreg(IP_ModbusSERVER, 0, voltReg, cbDone, UNIT_ID);
-  if (idW0 == 0) resW0 = 999;
-  dbg("  KIRIM WRITE reg0 = %u (trId=%u)%s\n", voltReg, idW0, idW0 ? "" : ketGagal);
-  tunggu(50);
-
-  idW1 = mbClient.writeHreg(IP_ModbusSERVER, 1, ampReg, cbDone, UNIT_ID);
-  if (idW1 == 0) resW1 = 999;
-  dbg("  KIRIM WRITE reg1 = %u (trId=%u)%s\n", ampReg, idW1, idW1 ? "" : ketGagal);
-  tunggu(50);
+  for (int i = 0; i < WRITE_REG_COUNT; i++) {
+    idW[i] = mbClient.writeHreg(IP_ModbusSERVER, i, txRegs[i], cbDone, UNIT_ID);
+    if (idW[i] == 0) resW[i] = 999;
+    dbg("  KIRIM %s = %u (trId=%u)%s\n", NAMA_WRITE_REG[i], txRegs[i], idW[i], idW[i] ? "" : ketGagal);
+    tunggu(30);
+  }
 
   idR = mbClient.readHreg(IP_ModbusSERVER, REG, res, number_REG, cbDone, UNIT_ID);
   if (idR == 0) resR = 999;
@@ -170,12 +209,27 @@ void kirimDanBaca(uint16_t voltReg, uint16_t ampReg) {
 
   // tunggu semua balasan (maks 1,5 detik)
   unsigned long t0 = millis();
-  while ((resW0 < 0 || resW1 < 0 || resR < 0) && millis() - t0 < 1500) { mbClient.task(); delay(5); }
+  while (!semuaBalasanMasuk() && millis() - t0 < 1500) { mbClient.task(); delay(5); }
   dbg("  waktu tunggu balasan: %lu ms\n", millis() - t0);
 
-  if (resW0 < 0) dbg("  !! WRITE reg0 TIDAK ADA BALASAN\n");
-  if (resW1 < 0) dbg("  !! WRITE reg1 TIDAK ADA BALASAN\n");
-  if (resR  < 0) dbg("  !! READ TIDAK ADA BALASAN\n");
+  bool adaTimeout = false;
+  bool adaGagalAntre = false;
+  bool semuaSukses = true;
+
+  for (int i = 0; i < WRITE_REG_COUNT; i++) {
+    if (resW[i] < 0) {
+      dbg("  !! %s TIDAK ADA BALASAN\n", NAMA_WRITE_REG[i]);
+      adaTimeout = true;
+    }
+    if (resW[i] == 999) adaGagalAntre = true;
+    if (resW[i] != 0) semuaSukses = false;
+  }
+  if (resR < 0) {
+    dbg("  !! READ TIDAK ADA BALASAN\n");
+    adaTimeout = true;
+  }
+  if (resR == 999) adaGagalAntre = true;
+  if (resR != 0) semuaSukses = false;
 
   if (resR == 0) {
     Serial.print(ts());
@@ -185,15 +239,22 @@ void kirimDanBaca(uint16_t voltReg, uint16_t ampReg) {
       if (j < number_REG - 1) Serial.print("-");
     }
     Serial.println();
-    dbg("  verifikasi reg0: server=%u, ditulis=%u : %s\n", res[0], voltReg, res[0] == voltReg ? "COCOK" : "BEDA");
-    dbg("  verifikasi reg1: server=%u, ditulis=%u : %s\n", res[1], ampReg, res[1] == ampReg ? "COCOK" : "BEDA");
+
+    for (int i = 0; i < WRITE_REG_COUNT; i++) {
+      dbg("  verifikasi reg%d: server=%u, ditulis=%u : %s\n",
+          i, res[i], txRegs[i], res[i] == txRegs[i] ? "COCOK" : "BEDA");
+    }
+
+    uint32_t srvEnergyWh = ((uint32_t)res[3] << 16) | (uint32_t)res[4];
+    dbg("  baca /datasensor server: voltage_v=%.1f V | current_a=%.2f A | power_kw=%.3f kW | energy_kwh=%.3f kWh | power_factor=%.3f\n",
+        res[0] / 10.0f, res[1] / 100.0f, res[2] / 1000.0f, srvEnergyWh / 1000.0, res[5] / 1000.0f);
   }
 
-  if (resW0 == 0 && resW1 == 0 && resR == 0) {
+  if (semuaSukses) {
     dbg("DIAGNOSA: komunikasi Modbus OK\n");
-  } else if (resW0 < 0 || resW1 < 0 || resR < 0) {
+  } else if (adaTimeout) {
     dbg("DIAGNOSA: TCP tersambung tapi server TIDAK membalas Modbus. Cek MB_SERVER/Modbus Slave aktif, port 502, dan pemanggilan MB_SERVER tiap siklus.\n");
-  } else if (resW0 == 999 || resW1 == 999 || resR == 999) {
+  } else if (adaGagalAntre) {
     dbg("DIAGNOSA: permintaan tidak masuk antrean (koneksi belum siap).\n");
   } else {
     dbg("DIAGNOSA: server membalas dengan KODE ERROR, lihat baris BALASAN yang GAGAL di atas.\n");
@@ -217,7 +278,7 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
   Serial.println();
-  Serial.println("========== DEBUG ESP32 - Modbus TCP Client ==========");
+  Serial.println("========== DEBUG ESP32 - Modbus TCP Client (/datasensor) ==========");
   Serial.printf("Chip: %s rev %d | CPU %u MHz | Flash %u KB\n",
                 ESP.getChipModel(), (int)ESP.getChipRevision(),
                 (unsigned int)ESP.getCpuFreqMHz(), (unsigned int)(ESP.getFlashChipSize() / 1024));
@@ -257,7 +318,8 @@ void setup() {
       WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
 
   mbClient.client();
-  dbg("Modbus client aktif. Mulai siklus.\n");
+  lastEnergyMs = millis();
+  dbg("Modbus client aktif. Mulai siklus pengiriman data /datasensor.\n");
 }
 
 // ================= LOOP =================
@@ -270,12 +332,43 @@ void loop() {
     Serial.println("----------------------------------------------------");
     dbg("SIKLUS #%lu\n", cycleNo);
 
-    // Data dummy (random walk)
-    VOLT   = clampf(VOLT   + randRange(-0.5f, 0.5f), 215.0f, 225.0f);
-    AMPERE = clampf(AMPERE + randRange(-0.1f, 0.1f), 0.2f, 2.0f);
-    uint16_t VOLT_REG   = lroundf(VOLT * 10.0f);
-    uint16_t AMPERE_REG = lroundf(AMPERE * 1000.0f);
-    dbg("Data dummy: VOLT=%.1f V, reg %u | AMPERE=%.3f A, reg %u\n", VOLT, VOLT_REG, AMPERE, AMPERE_REG);
+    // Data dummy random walk sesuai skema /datasensor di repo
+    unsigned long nowMs = millis();
+    unsigned long dtMs = (lastEnergyMs == 0) ? 1000UL : (nowMs - lastEnergyMs);
+    lastEnergyMs = nowMs;
+
+    VOLTAGE_V    = clampf(VOLTAGE_V    + randRange(-0.50f,  0.50f),  215.0f, 228.0f);
+    CURRENT_A    = clampf(CURRENT_A    + randRange(-0.20f,  0.20f),  1.20f,  14.50f);
+    POWER_FACTOR = clampf(POWER_FACTOR + randRange(-0.006f, 0.006f), 0.880f, 0.990f);
+
+    uint16_t VOLT_REG = (uint16_t)lroundf(VOLTAGE_V * 10.0f);
+    uint16_t AMP_REG  = (uint16_t)lroundf(CURRENT_A * 100.0f);
+    uint16_t PF_REG   = (uint16_t)lroundf(POWER_FACTOR * 1000.0f);
+
+    float voltVal = VOLT_REG / 10.0f;
+    float ampVal  = AMP_REG / 100.0f;
+    float pfVal   = PF_REG / 1000.0f;
+
+    uint16_t POWER_W_REG = (uint16_t)lroundf(voltVal * ampVal * pfVal);
+    POWER_KW = POWER_W_REG / 1000.0f;
+
+    ENERGY_KWH += (double)POWER_KW * ((double)dtMs / 3600000.0);
+    uint32_t ENERGY_WH     = (uint32_t)llround(ENERGY_KWH * 1000.0);
+    uint16_t ENERGY_HI_REG = (uint16_t)((ENERGY_WH >> 16) & 0xFFFF);
+    uint16_t ENERGY_LO_REG = (uint16_t)(ENERGY_WH & 0xFFFF);
+    double energyKwhVal    = (double)ENERGY_WH / 1000.0;
+
+    uint16_t txRegs[WRITE_REG_COUNT] = {
+      VOLT_REG,
+      AMP_REG,
+      POWER_W_REG,
+      ENERGY_HI_REG,
+      ENERGY_LO_REG,
+      PF_REG
+    };
+
+    dbg("Data /datasensor: voltage_v=%.1f V (reg0=%u) | current_a=%.2f A (reg1=%u) | power_kw=%.3f kW (reg2=%u W) | energy_kwh=%.3f kWh (reg3=%u, reg4=%u) | power_factor=%.3f (reg5=%u)\n",
+        voltVal, VOLT_REG, ampVal, AMP_REG, POWER_KW, POWER_W_REG, energyKwhVal, ENERGY_HI_REG, ENERGY_LO_REG, pfVal, PF_REG);
 
     if (WiFi.status() != WL_CONNECTED) {
       dbg("WiFi TIDAK terhubung: %s\n", namaStatusWiFi(WiFi.status()));
@@ -289,7 +382,7 @@ void loop() {
         cntConnOK++;
         dbg("TCP TERHUBUNG ke %s:502\n", IP_ModbusSERVER.toString().c_str());
       }
-      kirimDanBaca(VOLT_REG, AMPERE_REG);
+      kirimDanBaca(txRegs);
     } else {
       if (wasConnected) {
         wasConnected = false;
